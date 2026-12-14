@@ -60,6 +60,10 @@ jobs:
         if: always()
         shell: bash
         run: cd judge && python ci/run_ci.py
+      - name: Programs still running (Windows, on failure)
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-CimInstance Win32_Process | Where-Object { /bin/sh.Name -match 'VBCS|dotnet|MSBuild|vcpkg|cmake|ctest|cl.exe|link.exe|mspdbsrv' } | Format-Table -AutoSize ProcessId,ParentProcessId,Name,CommandLine | Out-String -Width 400
       - name: Summary
         if: always()
         shell: bash
