@@ -44,6 +44,13 @@ jobs:
       - name: GoogleTest (macOS)
         if: runner.os == 'macOS'
         run: brew install googletest
+      - name: GoogleTest (Windows, vcpkg)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "vcpkg root: '$VCPKG_INSTALLATION_ROOT'"
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install gtest:x64-windows
+          echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
       - name: JUDGE reader (tree-sitter, pinned)
         run: python -m pip install -r judge/requirements-judge.txt
       - name: Platform test
@@ -52,14 +59,7 @@ jobs:
       - name: Proof
         if: always()
         shell: bash
-        run: |
-          cd judge
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            echo "cpp_gtest: not run on Windows in this workflow - GoogleTest is not set up there yet"
-            python ci/run_ci.py python_unittest js_jest ts_node java_maven csharp_xunit go_testify
-          else
-            python ci/run_ci.py
-          fi
+        run: cd judge && python ci/run_ci.py
       - name: Summary
         if: always()
         shell: bash
