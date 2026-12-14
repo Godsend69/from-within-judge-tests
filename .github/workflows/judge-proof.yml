@@ -1,0 +1,62 @@
+name: JUDGE proof
+# FROM WITHIN the JUDGE - the 7-language proof on real Linux, macOS and Windows machines.
+# Starts only by hand (Actions tab -> JUDGE proof -> Run workflow). The source comes from a private repo through a
+# read-only key; this public repo holds only this file and the README.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: GoogleTest (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtest-dev cmake
+      - name: GoogleTest (macOS)
+        if: runner.os == 'macOS'
+        run: brew install googletest
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - name: Proof
+        shell: bash
+        run: |
+          cd judge
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo "cpp_gtest: not run on Windows in this workflow - GoogleTest is not set up there yet"
+            python ci/run_ci.py python_unittest js_jest ts_node java_maven csharp_xunit go_testify
+          else
+            python ci/run_ci.py
+          fi
+      - name: Summary
+        if: always()
+        shell: bash
+        run: cat judge/ci_out/SUMMARY.txt >> "$GITHUB_STEP_SUMMARY" || echo "no SUMMARY.txt" >> "$GITHUB_STEP_SUMMARY"
