@@ -59,11 +59,21 @@ jobs:
       - name: Proof
         if: always()
         shell: bash
+        env:
+          FW_PLATFORM_LOG: ${{ runner.temp }}/fw_platform.log
         run: cd judge && python ci/run_ci.py
-      - name: Programs still running (Windows, on failure)
-        if: failure() && runner.os == 'Windows'
+      - name: Programs still running (Windows)
+        if: always() && runner.os == 'Windows'
         shell: pwsh
-        run: Get-CimInstance Win32_Process | Where-Object { /bin/sh.Name -match 'VBCS|dotnet|MSBuild|vcpkg|cmake|ctest|cl.exe|link.exe|mspdbsrv' } | Format-Table -AutoSize ProcessId,ParentProcessId,Name,CommandLine | Out-String -Width 400
+        run: |
+          $p = Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'VBCS|dotnet|MSBuild|vcpkg|cmake|ctest|cl\.exe|link\.exe|mspdbsrv' }
+          "programs matching: " + @($p).Count
+          $p | Format-Table -AutoSize ProcessId,ParentProcessId,Name,CommandLine | Out-String -Width 400
+      - name: Windows folder removal log
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/fw_platform.log" ]; then cat "$RUNNER_TEMP/fw_platform.log"; else echo "fw_platform.log - no entries"; fi
       - name: Summary
         if: always()
         shell: bash
