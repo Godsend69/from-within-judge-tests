@@ -1,0 +1,63 @@
+name: JUDGE long run
+# FROM WITHIN the JUDGE - long run on real open-source projects (pinned releases) on Linux, macOS and Windows, then
+# one compare job: the same project must give the same result for every attack on all 3 machines.
+# Starts only by hand. The JUDGE source comes from the private repo through a read-only key; the reports of these
+# public projects are kept as run artifacts.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  long:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+        project: [py_more_itertools, go_uuid]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - name: Long run
+        shell: bash
+        run: cd judge && python ci/long_run.py ${{ matrix.project }}
+      - name: Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-${{ matrix.project }}-${{ matrix.os }}
+          path: judge/long_out
+          if-no-files-found: warn
+  compare:
+    needs: long
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: long-*
+          path: results
+      - name: Compare
+        run: python judge/ci/compare_long.py results
