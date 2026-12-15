@@ -2,6 +2,10 @@ name: JUDGE long run
 # FROM WITHIN the JUDGE - long run on real open-source projects (pinned releases) on Linux, macOS and Windows, in
 # shards (a lost GitHub machine loses one shard; rerun it alone with: gh run rerun <run> --failed), then
 # one compare job: the same project must give the same result for every attack on all 3 machines.
+# Each job may take up to 360 minutes, the most GitHub allows (run 49460671097: the slowest shard took 30 minutes).
+# Linux only, to find what stopped 4 Linux shards in run 49460671097 (2 lost their machine, 2 ended with exit 143
+# = SIGTERM after 10-13 minutes, while the same attacks finished on macOS): every 30 s the memory and the 3 largest
+# programs are written to the log (MON lines), and after the run the kernel's out-of-memory lines (Machine log).
 # Starts only by hand. The JUDGE source comes from the private repo through a read-only key; the reports of these
 # public projects are kept as run artifacts.
 # (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
@@ -18,7 +22,7 @@ jobs:
         part: [py_more_itertools_1of6, py_more_itertools_2of6, py_more_itertools_3of6, py_more_itertools_4of6,
                py_more_itertools_5of6, py_more_itertools_6of6, go_uuid_1of2, go_uuid_2of2]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +40,20 @@ jobs:
         run: python -m pip install -r judge/requirements-judge.txt
       - name: Long run
         shell: bash
-        run: cd judge && python ci/long_run.py ${{ matrix.part }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            ( while sleep 30; do
+                echo "MON $(date -u +%H:%M:%S) $(free -m | awk '/^Mem:/{print "used "$3" MB, available "$7" MB of "$2" MB"}') | largest: $(ps -eo rss=,pid=,ppid=,comm= --sort=-rss | head -3 | awk '{printf "%s %d MB (pid %s, parent %s); ", $4, $1/1024, $2, $3}')"
+              done ) &
+          fi
+          cd judge && python ci/long_run.py ${{ matrix.part }}
+      - name: Machine log
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          free -m
+          sudo dmesg -T | grep -iE "out of memory|oom|killed process" | tail -20 || true
+          journalctl --no-pager -u systemd-oomd -n 20 || true
       - name: Report
         if: always()
         uses: actions/upload-artifact@v4
