@@ -1,5 +1,6 @@
 name: JUDGE long run
-# FROM WITHIN the JUDGE - long run on real open-source projects (pinned releases) on Linux, macOS and Windows, then
+# FROM WITHIN the JUDGE - long run on real open-source projects (pinned releases) on Linux, macOS and Windows, in
+# shards (a lost GitHub machine loses one shard; rerun it alone with: gh run rerun <run> --failed), then
 # one compare job: the same project must give the same result for every attack on all 3 machines.
 # Starts only by hand. The JUDGE source comes from the private repo through a read-only key; the reports of these
 # public projects are kept as run artifacts.
@@ -14,9 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
-        project: [py_more_itertools, go_uuid]
+        part: [py_more_itertools_1of6, py_more_itertools_2of6, py_more_itertools_3of6, py_more_itertools_4of6,
+               py_more_itertools_5of6, py_more_itertools_6of6, go_uuid_1of2, go_uuid_2of2]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 350
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,12 +36,12 @@ jobs:
         run: python -m pip install -r judge/requirements-judge.txt
       - name: Long run
         shell: bash
-        run: cd judge && python ci/long_run.py ${{ matrix.project }}
+        run: cd judge && python ci/long_run.py ${{ matrix.part }}
       - name: Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: long-${{ matrix.project }}-${{ matrix.os }}
+          name: long-${{ matrix.part }}-${{ matrix.os }}
           path: judge/long_out
           if-no-files-found: warn
   compare:
