@@ -1,0 +1,46 @@
+name: JUDGE measure
+# FROM WITHIN the JUDGE - measurement before building (15 Dec 2026): long run 4 (run 49485919868) gave 13 attacks
+# different results on different machines. Before any "unstable" rule is built, this measures whether the SAME machine
+# disagrees with itself: each of the 13 attacks replayed 5 times with the JUDGE's own --inspect, on each system, from
+# that machine's own report of run 49485919868 (ci/repeat_attacks.py). Starts only by hand.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: long-*-${{ matrix.os }}
+          path: reports
+          run-id: 49485919868
+          github-token: ${{ github.token }}
+      - name: Repeat
+        shell: bash
+        run: >-
+          cd judge && python ci/repeat_attacks.py ../reports 5
+          01451eaacce6 144c6b5ef618 6cd7951cc2be 2ceae3de1e07 308ed0992f49 3b05210a72df 93f5048e6fe1 94d7dde40a0b
+          f5957ba54981 06d8f6efe4d3 2cc8be33c973 14ee1c51b5e0 693cf4c6cb82
