@@ -28,7 +28,13 @@ jobs:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
       - name: JUDGE reader (tree-sitter, pinned)
-        run: python -m pip install -r judge/requirements-judge.txt
+        shell: bash
+        run: |
+          if python -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+            python -m pip install -r judge/requirements-judge.txt
+          else
+            echo "Python below 3.11: tree-sitter 0.27.0 needs 3.11 or newer (run 49622515029) - the reader is not installed here; the checks of the other six languages are SKIPPED and counted as such"
+          fi
       - name: Self-tests
         shell: bash
         run: |
