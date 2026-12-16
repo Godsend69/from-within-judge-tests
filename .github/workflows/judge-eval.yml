@@ -1,0 +1,73 @@
+name: JUDGE evaluation copy
+# FROM WITHIN the JUDGE - builds the compiled 72-hour evaluation copy (Linux x86_64) with app/proof/build_eval_binary.sh,
+# packs it with app/proof/make_release.py --evaluation, unpacks it in an empty folder and runs the 7-language proof
+# (ci/run_ci.py) with the COMPILED program. The tree-sitter reader is NOT installed on this machine, so the six other
+# languages can pass only if the compiled copy carries the reader itself. Then app/proof/test_eval_binary.py runs the
+# unpacked copy as a user runs it: tool, view, the app, and the 72-hour clock.
+# Starts only by hand (Actions tab -> JUDGE evaluation copy -> Run workflow).
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: GoogleTest
+        run: sudo apt-get update && sudo apt-get install -y libgtest-dev cmake
+      - name: No tree-sitter reader on this machine
+        shell: bash
+        run: |
+          if python -c "import tree_sitter" 2>/dev/null; then echo "STOP: tree_sitter is installed here"; exit 1; fi
+          echo "tree_sitter: not installed (as intended)"
+      - name: Build the evaluation copy
+        shell: bash
+        run: sh judge/app/proof/build_eval_binary.sh "$RUNNER_TEMP/eb"
+      - name: Pack it
+        shell: bash
+        run: python judge/app/proof/make_release.py "$RUNNER_TEMP/rel" --evaluation "$RUNNER_TEMP/eb/from-within-eval"
+      - name: Unpack in an empty folder and check it
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/x"
+          tar -xzf "$RUNNER_TEMP"/rel/*.tar.gz -C "$RUNNER_TEMP/x"
+          cd "$RUNNER_TEMP"/x/*
+          sha256sum -c --quiet SHA256SUMS && echo "SHA256SUMS: every file matches"
+          if [ -n "$(find from-within-eval -name '*.py')" ]; then echo "STOP: Python source in the compiled program"; exit 1; fi
+          echo "FW_TOOL=$PWD/from-within-eval/from-within-eval" >> "$GITHUB_ENV"
+      - name: Proof with the compiled program
+        shell: bash
+        run: cd judge && python ci/run_ci.py
+      - name: The compiled copy as a user runs it (tool, view, app, the 72-hour clock)
+        if: always()
+        shell: bash
+        run: python judge/app/proof/test_eval_binary.py "$(dirname "$FW_TOOL")"
+      - name: Summary
+        if: always()
+        shell: bash
+        run: cat judge/ci_out/SUMMARY.txt 2>/dev/null || echo "no SUMMARY.txt"
