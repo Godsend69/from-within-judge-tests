@@ -1,0 +1,125 @@
+name: JUDGE self-attack
+# FROM WITHIN the JUDGE attacks itself (road step 4): its 16 source files attacked, its own self-test
+# (test_from_within.py --fail-fast) as the tests, split over N shards (--shard K/N), each on its own machine, then
+# joined with --merge into one report. Run as the runner's non-root user, Python 3.14, the pinned reader installed.
+# The test runs go inside `unshare` (own process space, as VERIFY.md step 3 asks) when this machine allows it - the
+# probe step measures that and prints it; without it they run directly (the machine is thrown away after the job).
+# Starts only by hand. Pilot: shards=200, only=1 - measures the time per attack before the whole run is sized.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "N - the number of shards the attacks are split into"
+        required: true
+        default: "200"
+      only:
+        description: "run only this shard (a number), or 'all'"
+        required: true
+        default: "1"
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - id: p
+        shell: bash
+        run: |
+          N="${{ inputs.shards }}"; O="${{ inputs.only }}"
+          case "$N" in ''|*[!0-9]*) echo "STOP: shards must be a number"; exit 1;; esac
+          if [ "$O" = all ]; then P=$(seq -s, 1 "$N"); else
+            case "$O" in ''|*[!0-9]*) echo "STOP: only must be a number or all"; exit 1;; esac
+            if [ "$O" -lt 1 ] || [ "$O" -gt "$N" ]; then echo "STOP: only must be 1..$N"; exit 1; fi
+            P="$O"; fi
+          echo "parts=[$P]" >> "$GITHUB_OUTPUT"
+          echo "shards $N, running: [$P]"
+  shard:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - name: Sandbox probe (unshare)
+        shell: bash
+        run: |
+          if unshare --user --map-current-user --pid --fork --kill-child --mount-proc true 2>"$RUNNER_TEMP/unshare.err"; then
+            echo "SANDBOX=unshare --user --map-current-user --pid --fork --kill-child --mount-proc " >> "$GITHUB_ENV"
+            echo "sandbox: unshare works here - every test run gets its own process space"
+          else
+            echo "SANDBOX=" >> "$GITHUB_ENV"
+            echo "sandbox: unshare NOT allowed here ($(tr '\n' ' ' < "$RUNNER_TEMP/unshare.err")) - test runs go directly"
+          fi
+      - name: Self-attack, shard ${{ matrix.part }} of ${{ inputs.shards }}
+        shell: bash
+        run: |
+          cd judge/app
+          PY=$(command -v python)
+          python from_within.py --project "$PWD" --test "${SANDBOX}$PY test_from_within.py --fail-fast" \
+            --tests test_from_within.py \
+            --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py fw_platform.py fw_cleanup.py \
+              receptors/base.py receptors/python.py receptors/python_engine.py receptors/javascript.py \
+              receptors/typescript.py receptors/java.py receptors/csharp.py receptors/cpp.py receptors/go.py \
+            --check-func t --jobs 1 --shard "${{ matrix.part }}/${{ inputs.shards }}" \
+            --out "$RUNNER_TEMP/self_${{ matrix.part }}" || echo "from_within exit $? (the verdict is in the report)"
+          tail -n 40 "$RUNNER_TEMP/self_${{ matrix.part }}/REPORT.md" 2>/dev/null | head -n 5 || true
+          python - "$RUNNER_TEMP/self_${{ matrix.part }}/report.json" <<'PY'
+          import collections, json, sys
+          r = json.load(open(sys.argv[1]))
+          ran = [m for g in ("checks", "code") for m in r[g] if m.get("result")]
+          secs = [m["seconds"] for m in ran if m.get("seconds") is not None]
+          print("SHARD verdict %s | attacks run %d | results %s | seconds per attack: mean %.1f, max %.1f | whole run %s s"
+                % (r["verdict"], len(ran), dict(collections.Counter(m["result"] for m in ran)),
+                   sum(secs) / max(len(secs), 1), max(secs or [0]), r.get("duration_s")))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-${{ matrix.part }}
+          path: ${{ runner.temp }}/self_${{ matrix.part }}
+          if-no-files-found: warn
+  merge:
+    needs: shard
+    if: always() && inputs.only == 'all'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - uses: actions/download-artifact@v4
+        with:
+          path: shards
+      - name: Join the shards
+        shell: bash
+        run: |
+          ls shards | wc -l
+          python judge/app/from_within.py --merge "$RUNNER_TEMP/self_all" shards/self-* || echo "merge exit $?"
+          head -n 30 "$RUNNER_TEMP/self_all/REPORT.md" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-all
+          path: ${{ runner.temp }}/self_all
