@@ -1,0 +1,80 @@
+name: JUDGE install
+# FROM WITHIN the JUDGE - the release as a buyer gets it: built with app/proof/make_release.py, unpacked in an empty
+# folder, installed with install.py (its self-tests included) on a machine WITHOUT the tree-sitter reader, on Python
+# 3.10-3.15. Then the 7-language proof (ci/run_ci.py) runs with the INSTALLED from-within command - the six languages
+# besides Python can pass only with the reader install.py unpacked from the release. On 3.10 (no reader exists for it)
+# the installer must say why, and the Python project is proven.
+# Starts only by hand (Actions tab -> JUDGE install -> Run workflow).
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: GoogleTest
+        run: sudo apt-get update && sudo apt-get install -y libgtest-dev cmake
+      - name: No tree-sitter reader on this machine
+        shell: bash
+        run: |
+          if python -c "import tree_sitter" 2>/dev/null; then echo "STOP: tree_sitter is installed here"; exit 1; fi
+          echo "tree_sitter: not installed (as intended) - Python $(python -c 'import platform; print(platform.python_version())')"
+      - name: Build the release and unpack it
+        shell: bash
+        run: |
+          python judge/app/proof/make_release.py "$RUNNER_TEMP/rel"
+          mkdir "$RUNNER_TEMP/x"
+          tar -xzf "$RUNNER_TEMP"/rel/*.tar.gz -C "$RUNNER_TEMP/x"
+          echo "REL=$(ls -d "$RUNNER_TEMP"/x/*)" >> "$GITHUB_ENV"
+      - name: Install (self-tests included)
+        shell: bash
+        run: |
+          python "$REL/install.py" --prefix "$RUNNER_TEMP/inst" 2>&1 | tee "$RUNNER_TEMP/install.log"
+          test "${PIPESTATUS[0]}" = 0
+          if [ "${{ matrix.python }}" = "3.10" ]; then
+            grep -q "^reader:    NOT installed - Python 3.10 - the reader (tree-sitter 0.27.0) needs Python 3.11 or newer" "$RUNNER_TEMP/install.log"
+          else
+            grep -q "^reader:    JavaScript, TypeScript, Java, C#, C++ and Go - tree-sitter 0.27.0, pinned, in " "$RUNNER_TEMP/install.log"
+          fi
+          echo "installer reader line: as expected"
+      - name: Proof with the installed command
+        shell: bash
+        run: |
+          export FW_TOOL="$RUNNER_TEMP/inst/bin/from-within"
+          export FW_TOOL_WORD=
+          if [ "${{ matrix.python }}" = "3.10" ]; then cd judge && python ci/run_ci.py python_unittest; else cd judge && python ci/run_ci.py; fi
+      - name: Summary
+        if: always()
+        shell: bash
+        run: cat judge/ci_out/SUMMARY.txt 2>/dev/null || echo "no SUMMARY.txt"
