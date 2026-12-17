@@ -269,6 +269,68 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as fh:
               fh.write("PLAT_DIR=%s\nPLAT_OUT=%s\n" % (P, os.path.join(W, "plat_out_${{ matrix.part }}")))
           print("project", P, "|", sum(len(f) for _, _, f in os.walk(P)), "files")
+      - name: macOS signal and write fence for every test run - measured on this machine (sandbox-exec)
+        # Run 19 (50039059575): macOS shards 5, 6, 7 lost FROM WITHIN (exit -9) at attacks on fw_platform.py 339-340 -
+        # the rule that picks which programs to end, reversed, ends every program of the test's user, FROM WITHIN too.
+        # So every test run goes inside sandbox-exec: no signal to programs outside its sandbox, no writes to the
+        # attacker, the project or the results. The first profile that passes all checks here is used, or no attack runs.
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          G=/private/tmp/fwjgate; sudo rm -rf "$G"; mkdir -p "$G"; chmod 755 "$G"
+          K="${{ matrix.part }}"
+          DENYW='(deny file-write* (subpath "/private/tmp/fwj/attacker") (subpath "/private/tmp/fwj/plat") (subpath "/private/tmp/fwj/plat_out_'"$K"'"))'
+          printf '(version 1)\n(allow default)\n(deny signal)\n(allow signal (target same-sandbox))\n%s\n' "$DENYW" > "$G/p1.sb"
+          printf '(version 1)\n(allow default)\n(deny signal (target others))\n%s\n' "$DENYW" > "$G/p2.sb"
+          cat > "$G/gate.py" <<'GATE'
+          import os, signal, subprocess, sys, time
+          INNER = r"""
+          import os, signal, subprocess, sys
+          def k(pid):
+              try:
+                  os.kill(pid, signal.SIGKILL); return "killed"
+              except OSError as ex:
+                  return "refused (%s)" % type(ex).__name__
+          a = k(int(sys.argv[1]))
+          c = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time\ng = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\nprint(g.pid, flush=True)\ntime.sleep(60)"], start_new_session=True, stdout=subprocess.PIPE, text=True)
+          g = int(c.stdout.readline())
+          b = k(g)
+          c.kill()
+          try:
+              open(sys.argv[2], "w").write("x"); w = "written"
+          except OSError as ex:
+              w = "refused (%s)" % type(ex).__name__
+          print("outside program: %s | own grandchild in its own session: %s | write to the attacker: %s" % (a, b, w))
+          """
+          def victim():
+              return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+          probe = "/private/tmp/fwj/attacker/.fence_probe"
+          v = victim()  # control: without the sandbox the same kill and write must work, or the check proves nothing
+          p = subprocess.run([sys.executable, "-c", INNER, str(v.pid), probe], capture_output=True, text=True, timeout=60)
+          time.sleep(0.5); ctl = v.poll() is not None; v.kill()
+          wrote = os.path.exists(probe)
+          if wrote: os.remove(probe)
+          print("sandbox: control (no sandbox) - %s | outside program gone: %s" % (p.stdout.strip() or p.stderr.strip()[-200:], ctl))
+          if not (ctl and wrote and "grandchild in its own session: killed" in p.stdout):
+              print("STOP: the control did not kill and write - the check would prove nothing"); sys.exit(2)
+          for prof in sys.argv[1:]:
+              v = victim()
+              p = subprocess.run(["sandbox-exec", "-f", prof, sys.executable, "-c", INNER, str(v.pid), probe], capture_output=True, text=True, timeout=60)
+              time.sleep(0.5); alive = v.poll() is None; v.kill()
+              wrote = os.path.exists(probe)
+              if wrote: os.remove(probe)
+              ok = alive and not wrote and "grandchild in its own session: killed" in p.stdout and "attacker: refused" in p.stdout
+              print("sandbox: %s - %s | outside program alive: %s | %s" % (os.path.basename(prof), p.stdout.strip() or p.stderr.strip()[-200:], alive, "PASS" if ok else "no"))
+              if ok:
+                  print("USE " + prof); sys.exit(0)
+          sys.exit(1)
+          GATE
+          O=$(sudo -u fwjudge -H env "PATH=$PATH" HOME=/Users/fwjudge "$(command -v python)" "$G/gate.py" "$G/p1.sb" "$G/p2.sb" 2>&1) || true
+          grep -v "^USE " <<< "$O"
+          SB=$(grep "^USE " <<< "$O" | cut -c5-)
+          if [ -z "$SB" ]; then echo "STOP: no sandbox profile passed every check here - no attack runs"; exit 1; fi
+          echo "PLAT_SB=$SB" >> "$GITHUB_ENV"
+          echo "sandbox: every test run goes inside sandbox-exec -f $SB"
       - name: Platform attack, ${{ matrix.os }}, shard ${{ matrix.part }} of ${{ inputs.platform_shards }}
         shell: python
         run: |
@@ -279,9 +341,10 @@ jobs:
                     "HOME=/Users/fwjudge", sys.executable, "/private/tmp/fwj/attacker/from_within.py"]
           else:
               me = [sys.executable, os.path.join("judge", "app", "from_within.py")]
-          print("runs as:", "fwjudge (separate user)" if sys.platform == "darwin" else "runner, each run in its own Job", flush=True)
+          print("runs as:", "fwjudge (separate user), every test run inside sandbox-exec" if sys.platform == "darwin" else "runner, each run in its own Job", flush=True)
           cmd = me + ["--project", P,
-                 "--test", '"%s" %s' % (sys.executable, os.path.join("ci", "platform_test.py")), "--tests", os.path.join("ci", "platform_test.py"),
+                 "--test", ("sandbox-exec -f %s " % os.environ["PLAT_SB"] if sys.platform == "darwin" else "") + '"%s" %s' % (sys.executable, os.path.join("ci", "platform_test.py")),
+                 "--tests", os.path.join("ci", "platform_test.py"),
                  "--files", os.path.join("app", "fw_platform.py"), os.path.join("app", "fw_cleanup.py"),
                  "--check-func", "t:1", "--jobs", "1", "--trace", "--shard", "${{ matrix.part }}/${{ inputs.platform_shards }}", "--out", OUT]
           print("from_within exit %d (the verdict is in the report)" % subprocess.call(cmd), flush=True)
