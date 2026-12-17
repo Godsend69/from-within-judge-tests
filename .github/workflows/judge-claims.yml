@@ -3,7 +3,9 @@ name: JUDGE claims
 # Every self-test of the JUDGE on Python 3.10-3.15 as a non-root user (and the main self-test as root), on ubuntu-24.04,
 # with the tree-sitter reader installed; then the gate (app/proof/check_claims.py --runs) on those logs: every count,
 # every named test, every sha256, the version and every GitHub Actions run named in the documents must be the measured
-# one. Starts only by hand. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+# one. PUBLIC repo: the self-test logs are SEALED before upload (ci/seal.py, secret JUDGE_ARTIFACT_KEY) and opened only
+# by the gate job; the job log prints only the RESULT and SKIPPED count lines. Starts only by hand.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
 on:
   workflow_dispatch:
 permissions:
@@ -47,14 +49,22 @@ jobs:
           python -B test_fw_view.py > ../../logs/test_fw_view.log 2>&1
           python -B test_fw_app.py > ../../logs/test_fw_app.log 2>&1
           python -B evaluation/test_fw_trial.py > ../../logs/test_fw_trial.log 2>&1
-          grep -H -E "^RESULT|^SKIPPED|^FAILED" ../../logs/*.log
+          grep -H -E "^RESULT|^SKIPPED: [0-9]" ../../logs/*.log
           exit 0
+      - name: Seal the logs (public repo - nothing from the private code leaves unsealed)
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          python judge/ci/seal.py seal logs "sealed/selftest-${{ matrix.python }}.fwseal"
       - name: Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: selftest-${{ matrix.python }}
-          path: logs
+          path: sealed
   gate:
     needs: selftest
     if: always()
@@ -71,11 +81,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: selftest-*
-          path: artifacts
+          path: sealed
       - name: Claims gate
         env:
           GH_TOKEN: ${{ github.token }}
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
         run: |
+          python -m pip install --quiet cryptography==51.0.1
+          mkdir -p artifacts
+          for F in sealed/*/*.fwseal; do python judge/ci/seal.py open "$F" "artifacts/$(basename "$F" .fwseal)"; done
           python judge/ci/gather_claims_logs.py artifacts logs --counts 3.12 --need 3.10,3.11,3.12,3.13,3.14,3.15
           python judge/app/proof/test_check_claims.py
           python judge/app/proof/check_claims.py logs --runs

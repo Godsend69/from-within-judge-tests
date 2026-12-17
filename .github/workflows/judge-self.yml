@@ -12,6 +12,9 @@ name: JUDGE self-attack
 #   in the middle of a shard; the log, kept up to the stop, now names the attack that was running.
 # Linux test runs go inside `unshare` (own process space, as VERIFY.md step 3 asks) when the machine allows it - the
 # sandbox step measures that, tries to allow it once, checks the self-test still passes inside it, and prints all of it.
+# PUBLIC repo: anyone signed in to GitHub can download what a run uploads, and reports hold lines of the private source.
+# So every result is SEALED before upload (ci/seal.py: packed and encrypted with the secret JUDGE_ARTIFACT_KEY) and
+# opened only inside the join jobs or on Cyrus's machine; the logs print counts, ids and file:line, never source.
 # Starts only by hand. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
 on:
   workflow_dispatch:
@@ -100,8 +103,8 @@ jobs:
               echo "sandbox: unshare works here and the self-test passes inside it - every test run gets its own process space"
             else
               echo "SANDBOX=" >> "$GITHUB_ENV"
-              echo "sandbox: unshare works here, but the self-test FAILS inside it - test runs go directly. Its last lines:"
-              tail -n 15 "$RUNNER_TEMP/sandbox_self.log"
+              echo "sandbox: unshare works here, but the self-test FAILS inside it - test runs go directly"
+              grep -E "^RESULT" "$RUNNER_TEMP/sandbox_self.log" | tail -n 1
             fi
           else
             echo "SANDBOX=" >> "$GITHUB_ENV"
@@ -128,11 +131,19 @@ jobs:
                 % (r["verdict"], len(ran), dict(collections.Counter(m["result"] for m in ran)),
                    sum(secs) / max(len(secs), 1), max(secs or [0]), r.get("duration_s")))
           PY
+      - name: Seal the results (public repo - nothing with source in it leaves unsealed)
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          python judge/ci/seal.py seal "$RUNNER_TEMP/self_${{ matrix.part }}" "$RUNNER_TEMP/sealed/self_${{ matrix.part }}.fwseal"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: self-${{ matrix.part }}
-          path: ${{ runner.temp }}/self_${{ matrix.part }}
+          path: ${{ runner.temp }}/sealed
           if-no-files-found: warn
   merge:
     needs: [plan, shard]
@@ -153,18 +164,31 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: self-*
-          path: shards
+          path: sealed
       - name: Join the shards
         shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
         run: |
+          python -m pip install --quiet cryptography==51.0.1
+          mkdir -p shards
+          for F in sealed/*/*.fwseal; do python judge/ci/seal.py open "$F" "shards/$(basename "$F" .fwseal)"; done
           echo "shard folders: $(ls shards | wc -l)"
-          python judge/app/from_within.py --merge "$RUNNER_TEMP/self_all" shards/self-* || echo "merge exit $?"
-          head -n 30 "$RUNNER_TEMP/self_all/REPORT.md" 2>/dev/null || true
+          python judge/app/from_within.py --merge "$RUNNER_TEMP/self_all" shards/self_* || echo "merge exit $?"
+          python -c "import collections,json,sys; r=json.load(open(sys.argv[1])); print('MERGED verdict', r['verdict'], '|', dict(collections.Counter(m.get('result') or m.get('status') for g in ('checks', 'code') for m in r[g])))" "$RUNNER_TEMP/self_all/report.json" 2>/dev/null || echo "no merged report"
+      - name: Seal the results (public repo - nothing with source in it leaves unsealed)
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          python judge/ci/seal.py seal "$RUNNER_TEMP/self_all" "$RUNNER_TEMP/sealed/self_all.fwseal"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: self-all
-          path: ${{ runner.temp }}/self_all
+          path: ${{ runner.temp }}/sealed
   platform:
     needs: plan
     if: needs.plan.outputs.pparts != '[]'
@@ -191,25 +215,47 @@ jobs:
           node-version: "22"
       - name: JUDGE reader (tree-sitter, pinned)
         run: python -m pip install -r judge/requirements-judge.txt
+      - name: macOS sandbox - a separate user (probe run 49991314215 - its signals to the runner are refused)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          PW=$(openssl rand -hex 24)
+          sudo sysadminctl -addUser fwjudge -password "$PW" -home /Users/fwjudge 2>&1 | tail -n 1
+          sudo createhomedir -c -u fwjudge 2>&1 | tail -n 1
+          id fwjudge
       - name: Project - a copy of app/ and ci/platform_test.py
         shell: python
         run: |
-          import os, shutil, subprocess
+          import os, shutil, subprocess, sys
           print("commit", subprocess.run(["git", "-C", "judge", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
-          P = os.path.join(os.environ["RUNNER_TEMP"], "plat")
+          MAC = sys.platform == "darwin"
+          W = "/private/tmp/fwj" if MAC else os.environ["RUNNER_TEMP"]  # macOS: a folder the separate user owns
+          P = os.path.join(W, "plat")
+          if MAC:
+              subprocess.check_call(["sudo", "rm", "-rf", W])
+              os.makedirs(os.path.join(W, "tmp"))
+              shutil.copytree(os.path.join("judge", "app"), os.path.join(W, "attacker"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
           shutil.rmtree(P, ignore_errors=True)
           shutil.copytree(os.path.join("judge", "app"), os.path.join(P, "app"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
           os.makedirs(os.path.join(P, "ci"))
           shutil.copy2(os.path.join("judge", "ci", "platform_test.py"), os.path.join(P, "ci", "platform_test.py"))
+          if MAC:
+              subprocess.check_call(["sudo", "chown", "-R", "fwjudge", W])
+          with open(os.environ["GITHUB_ENV"], "a") as fh:
+              fh.write("PLAT_DIR=%s\nPLAT_OUT=%s\n" % (P, os.path.join(W, "plat_out_${{ matrix.part }}")))
           print("project", P, "|", sum(len(f) for _, _, f in os.walk(P)), "files")
       - name: Platform attack, ${{ matrix.os }}, shard ${{ matrix.part }} of ${{ inputs.platform_shards }}
         shell: python
         run: |
           import collections, json, os, subprocess, sys
-          T = os.environ["RUNNER_TEMP"]
-          P = os.path.join(T, "plat")
-          OUT = os.path.join(T, "plat_out_${{ matrix.part }}")
-          cmd = [sys.executable, os.path.join("judge", "app", "from_within.py"), "--project", P,
+          P, OUT = os.environ["PLAT_DIR"], os.environ["PLAT_OUT"]
+          if sys.platform == "darwin":  # the attacker and every test run as the separate user
+              me = ["sudo", "-u", "fwjudge", "-H", "env", "PATH=" + os.environ["PATH"], "TMPDIR=/private/tmp/fwj/tmp",
+                    "HOME=/Users/fwjudge", sys.executable, "/private/tmp/fwj/attacker/from_within.py"]
+          else:
+              me = [sys.executable, os.path.join("judge", "app", "from_within.py")]
+          print("runs as:", "fwjudge (separate user)" if sys.platform == "darwin" else "runner, each run in its own Job", flush=True)
+          cmd = me + ["--project", P,
                  "--test", '"%s" %s' % (sys.executable, os.path.join("ci", "platform_test.py")), "--tests", os.path.join("ci", "platform_test.py"),
                  "--files", os.path.join("app", "fw_platform.py"), os.path.join("app", "fw_cleanup.py"),
                  "--check-func", "t:1", "--jobs", "1", "--trace", "--shard", "${{ matrix.part }}/${{ inputs.platform_shards }}", "--out", OUT]
@@ -220,11 +266,19 @@ jobs:
           print("SHARD verdict %s | attacks run %d | results %s | seconds per attack: mean %.1f, max %.1f | whole run %s s"
                 % (r["verdict"], len(ran), dict(collections.Counter(m["result"] for m in ran)),
                    sum(secs) / max(len(secs), 1), max(secs or [0]), r.get("duration_s")))
+      - name: Seal the results (public repo - nothing with source in it leaves unsealed)
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          python judge/ci/seal.py seal "$PLAT_OUT" "$RUNNER_TEMP/sealed/plat_${{ matrix.part }}.fwseal"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: plat-${{ matrix.os }}-${{ matrix.part }}
-          path: ${{ runner.temp }}/plat_out_${{ matrix.part }}
+          path: ${{ runner.temp }}/sealed
           if-no-files-found: warn
   platform-merge:
     needs: [plan, platform]
@@ -249,8 +303,8 @@ jobs:
       - name: Project - the same copy the shards attacked
         shell: python
         run: |
-          import os, shutil
-          P = os.path.join(os.environ["RUNNER_TEMP"], "plat")
+          import os, shutil, sys
+          P = os.path.join("/private/tmp/fwj" if sys.platform == "darwin" else os.environ["RUNNER_TEMP"], "plat")
           shutil.rmtree(P, ignore_errors=True)
           shutil.copytree(os.path.join("judge", "app"), os.path.join(P, "app"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
           os.makedirs(os.path.join(P, "ci"))
@@ -259,22 +313,37 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: plat-${{ matrix.os }}-*
-          path: pshards
+          path: psealed
       - name: Join the ${{ matrix.os }} shards
         shell: python
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
         run: |
           import glob, os, subprocess, sys
           T = os.environ["RUNNER_TEMP"]
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "cryptography==51.0.1"])
+          for f in sorted(glob.glob(os.path.join("psealed", "*", "*.fwseal"))):
+              subprocess.check_call([sys.executable, os.path.join("judge", "ci", "seal.py"), "open", f,
+                                     os.path.join("pshards", os.path.basename(f)[:-len(".fwseal")])])
           dirs = sorted(glob.glob(os.path.join("pshards", "*")))
           print("shard folders:", len(dirs), flush=True)
           rc = subprocess.call([sys.executable, os.path.join("judge", "app", "from_within.py"), "--merge",
                                 os.path.join(T, "plat_all")] + dirs)
           print("merge exit", rc, flush=True)
-          rep = os.path.join(T, "plat_all", "REPORT.md")
+          rep = os.path.join(T, "plat_all", "report.json")
           if os.path.isfile(rep):
-              print("".join(open(rep, encoding="utf-8").readlines()[:30]))
+              import collections, json
+              r = json.load(open(rep, encoding="utf-8"))
+              print("MERGED verdict", r["verdict"], "|",
+                    dict(collections.Counter(m.get("result") or m.get("status") for g in ("checks", "code") for m in r[g])))
+      - name: Seal the joined results
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: python judge/ci/seal.py seal "$RUNNER_TEMP/plat_all" "$RUNNER_TEMP/sealed/plat_all.fwseal"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: plat-${{ matrix.os }}-all
-          path: ${{ runner.temp }}/plat_all
+          path: ${{ runner.temp }}/sealed
