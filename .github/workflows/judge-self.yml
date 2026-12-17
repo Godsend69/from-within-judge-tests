@@ -19,6 +19,8 @@ name: JUDGE self-attack
 # PUBLIC repo: anyone signed in to GitHub can download what a run uploads, and reports hold lines of the private source.
 # So every result is SEALED before upload (ci/seal.py: packed and encrypted with the secret JUDGE_ARTIFACT_KEY) and
 # opened only inside the join jobs or on Cyrus's machine; the logs print counts, ids and file:line, never source.
+# Python is pinned to 3.14.10: in run 50039059575 the machines got 3.14.10 or 3.14.11 depending on when each job
+#   started, and the join (rightly) refuses shards made with different Pythons. 3.14.10 ran on all three systems there.
 # Starts only by hand. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
 on:
   workflow_dispatch:
@@ -87,7 +89,7 @@ jobs:
           path: judge
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: "3.14.10"
       - name: JUDGE reader (tree-sitter, pinned)
         run: python -m pip install -r judge/requirements-judge.txt
       - name: Sandbox - memory cap (systemd scope) and own process space (unshare), measured on this machine
@@ -183,7 +185,7 @@ jobs:
           path: judge
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: "3.14.10"
       - name: JUDGE reader (tree-sitter, pinned)
         run: python -m pip install -r judge/requirements-judge.txt
       - uses: actions/download-artifact@v4
@@ -234,7 +236,7 @@ jobs:
           path: judge
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: "3.14.10"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -385,7 +387,7 @@ jobs:
           path: judge
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: "3.14.10"
       - name: JUDGE reader (tree-sitter, pinned)
         run: python -m pip install -r judge/requirements-judge.txt
       - name: Project - the same copy the shards attacked
