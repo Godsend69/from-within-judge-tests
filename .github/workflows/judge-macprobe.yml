@@ -1,0 +1,65 @@
+name: JUDGE macOS isolation probe
+# Measures, on GitHub's macOS machine, the facts a macOS sandbox for the self-attack needs - nothing is attacked here.
+# Run 12 measured: macOS shards 6 and 7 lost the runner twice at the same point (an attacked "kill escaped programs"
+# function can signal every program of its user, GitHub's runner included). The planned fix: every test run as a
+# separate user that cannot signal the runner. This probe measures whether that is possible and what it needs:
+#   1 a new user can be made    2 its signals to the runner are refused    3 which Python it can run
+#   4 whether it can read the setup-python install (inside the runner's home)    5 platform_test.py as that user
+# Starts only by hand. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - name: Probe
+        shell: bash
+        run: |
+          set +e
+          PY=$(python -c "import sys; print(sys.executable)")
+          echo "commit $(git -C judge rev-parse HEAD) | runner user $(id -un) uid $(id -u) | python $PY"
+          echo "== 1 make the user"
+          PW=$(openssl rand -hex 24)
+          sudo sysadminctl -addUser fwjudge -password "$PW" -home /Users/fwjudge 2>&1 | tail -n 3
+          sudo createhomedir -c -u fwjudge 2>&1 | tail -n 1
+          id fwjudge; echo "id exit $?"
+          echo "== 2 its signal to the runner"
+          RP=$(pgrep -f Runner.Listener | head -n 1)
+          echo "runner pid: ${RP:-none} ($(ps -o user= -p "$RP" 2>/dev/null))"
+          echo "this step's shell: pid $$ ($(id -un))"
+          sudo -u fwjudge /usr/bin/python3 -c "import os,sys
+          for name, pid in (('runner', sys.argv[1]), ('step shell', sys.argv[2])):
+              if not pid.isdigit() or int(pid) < 2:
+                  print('RESULT 2 %s: no process to try (%s)' % (name, pid)); continue
+              try:
+                  os.kill(int(pid), 0); print('RESULT 2 %s %s: signal ALLOWED - no isolation' % (name, pid))
+              except PermissionError: print('RESULT 2 %s %s: signal refused (PermissionError) - isolated' % (name, pid))
+              except Exception as ex: print('RESULT 2 %s %s: other' % (name, pid), type(ex).__name__, ex)" "${RP:-none}" "$$"
+          echo "== 3 the Pythons it can run"
+          for P in "$PY" /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+            echo "$P -> $(sudo -u fwjudge "$P" -c 'import sys; print(sys.version.split()[0])' 2>&1 | tail -n 1)"
+          done
+          echo "== 4 the setup-python install's folders"
+          ls -ld /Users/runner /Users/runner/hostedtoolcache "$(dirname "$(dirname "$PY")")" 2>&1
+          echo "== 5 platform_test.py as fwjudge (a copy it owns, the runner's Python and PATH)"
+          W=/private/tmp/fwj; sudo rm -rf "$W"; sudo mkdir -p "$W/tmp"
+          sudo cp -R judge/app "$W/app"; sudo mkdir -p "$W/ci"; sudo cp judge/ci/platform_test.py "$W/ci/"
+          sudo chown -R fwjudge "$W"
+          sudo -u fwjudge -H env PATH="$PATH" TMPDIR="$W/tmp" HOME=/Users/fwjudge "$PY" "$W/ci/platform_test.py" 2>&1 | tail -n 16
+          echo "platform_test exit ${PIPESTATUS[0]}"

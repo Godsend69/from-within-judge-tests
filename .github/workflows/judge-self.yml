@@ -8,6 +8,8 @@ name: JUDGE self-attack
 #   ci/platform_test.py as the test (9 s on macOS, 22 s on Windows in proof run 49741105564), split over M shards per
 #   system, joined per system. The project there is a copy of app/ and ci/platform_test.py only.
 # Every job checks out the same private commit (resolved once by the plan job). Python 3.14, the pinned reader installed.
+# --trace: one line as each attack starts - run 12 lost 10 Linux machines (twice, at the same place) and 2 macOS machines
+#   in the middle of a shard; the log, kept up to the stop, now names the attack that was running.
 # Linux test runs go inside `unshare` (own process space, as VERIFY.md step 3 asks) when the machine allows it - the
 # sandbox step measures that, tries to allow it once, checks the self-test still passes inside it, and prints all of it.
 # Starts only by hand. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
@@ -19,7 +21,7 @@ on:
         required: true
         default: "60"
       only:
-        description: "Linux: run only this shard (a number), or 'all'"
+        description: "Linux: run only these shards (a number, or numbers with commas: 1,5,12), or 'all'"
         required: true
         default: "all"
       platform_shards:
@@ -49,8 +51,10 @@ jobs:
           case "$M" in ''|*[!0-9]*) echo "STOP: platform_shards must be a number"; exit 1;; esac
           if [ "$N" -lt 1 ]; then echo "STOP: shards must be 1 or more"; exit 1; fi
           if [ "$O" = all ]; then P=$(seq -s, 1 "$N"); else
-            case "$O" in ''|*[!0-9]*) echo "STOP: only must be a number or all"; exit 1;; esac
-            if [ "$O" -lt 1 ] || [ "$O" -gt "$N" ]; then echo "STOP: only must be 1..$N"; exit 1; fi
+            case "$O" in ''|*[!0-9,]*|,*|*,|*,,*) echo "STOP: only must be all, a number or numbers with commas"; exit 1;; esac
+            for K in ${O//,/ }; do
+              if [ "$K" -lt 1 ] || [ "$K" -gt "$N" ]; then echo "STOP: only must be 1..$N ($K)"; exit 1; fi
+            done
             P="$O"; fi
           if [ "$M" = 0 ]; then Q=""; else Q=$(seq -s, 1 "$M"); fi
           S=$(git -C judge rev-parse HEAD)
@@ -113,7 +117,7 @@ jobs:
             --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py fw_platform.py fw_cleanup.py \
               receptors/base.py receptors/python.py receptors/python_engine.py receptors/javascript.py \
               receptors/typescript.py receptors/java.py receptors/csharp.py receptors/cpp.py receptors/go.py \
-            --check-func t --jobs 1 --shard "${{ matrix.part }}/${{ inputs.shards }}" \
+            --check-func t --jobs 1 --trace --shard "${{ matrix.part }}/${{ inputs.shards }}" \
             --out "$RUNNER_TEMP/self_${{ matrix.part }}" || echo "from_within exit $? (the verdict is in the report)"
           python - "$RUNNER_TEMP/self_${{ matrix.part }}/report.json" <<'PY'
           import collections, json, sys
@@ -208,7 +212,7 @@ jobs:
           cmd = [sys.executable, os.path.join("judge", "app", "from_within.py"), "--project", P,
                  "--test", '"%s" %s' % (sys.executable, os.path.join("ci", "platform_test.py")), "--tests", os.path.join("ci", "platform_test.py"),
                  "--files", os.path.join("app", "fw_platform.py"), os.path.join("app", "fw_cleanup.py"),
-                 "--check-func", "t:1", "--jobs", "1", "--shard", "${{ matrix.part }}/${{ inputs.platform_shards }}", "--out", OUT]
+                 "--check-func", "t:1", "--jobs", "1", "--trace", "--shard", "${{ matrix.part }}/${{ inputs.platform_shards }}", "--out", OUT]
           print("from_within exit %d (the verdict is in the report)" % subprocess.call(cmd), flush=True)
           r = json.load(open(os.path.join(OUT, "report.json")))
           ran = [m for g in ("checks", "code") for m in r[g] if m.get("result")]
