@@ -1,13 +1,15 @@
 name: JUDGE Linux memory-cap probe
-# Measures, on GitHub's Linux machine, whether a hard memory cap around a whole test run keeps the machine alive -
-# nothing is attacked here. Run 49991310115 (--trace) measured: 7 of 10 Linux shards stopped with the last attack in
-# fw_platform.py _linux_run_memory (lines 387, 394, 399), the code that measures a test run's memory; 3 more lost their
-# machine with no log. The planned fix: every test run inside a systemd scope with MemoryMax (a cgroup counts every
-# program of the run, whatever its process group). This probe measures each fact that fix needs:
-#   1 the machine's memory   2 a scope with MemoryMax ends a program that grows past it, as the runner's own user,
-#   and the runner lives on   3 the same for a grower in its OWN session and process group (what escaped before)
-#   4 unshare (the process-space sandbox) inside the scope   5 the JUDGE's self-test inside scope + unshare
-# Starts only by hand. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+# Measures, on GitHub's Linux machine, the facts a memory cap for the self-attack needs - nothing is attacked here.
+# Run 49991310115 (--trace): 7 of 10 Linux shards stopped with the last attack in fw_platform.py _linux_run_memory (the
+# code that measures a test run's memory); 3 more lost their machine with no log. Probe 50028897013 measured: a systemd
+# scope with MemoryMax=1G ends a 4 GB grower (also one in its own session and group, also inside unshare) and the
+# runner lives on; the self-test passes 612/612 inside a 6 GB scope + unshare. But in its step 3 the PARENT ended too
+# (exit 143): the cap stopped the whole scope. The plan puts a whole shard (the attacker and its test runs) in ONE
+# scope, so this probe measures whether OOMPolicy=continue ends only the grower and leaves its parent running:
+#   1 the machine   2 OOMPolicy=continue: a parent starts a grower in its own group, then a grower in its own session;
+#   the parent must report each child ended by the kernel (-9) and then end by itself (exit 0)
+#   3 the same parent with the default OOMPolicy, for comparison
+# Starts only by hand. Uploads nothing. (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
 on:
   workflow_dispatch:
 permissions:
@@ -15,18 +17,11 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: Godsend69/from-within-judge
-          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
-          path: judge
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - name: JUDGE reader (tree-sitter, pinned)
-        run: python -m pip install -r judge/requirements-judge.txt
       - name: Probe
         shell: bash
         run: |
@@ -38,21 +33,14 @@ jobs:
           for i in range(64):
               b.append(bytearray(64 * 2**20)); time.sleep(0.05)
           print("GREW TO 4 GB - NOT STOPPED")'
+          PARENT='import subprocess, sys
+          for name, kw in (("own group", {"process_group": 0}), ("own session", {"start_new_session": True})):
+              p = subprocess.Popen([sys.executable, "-c", sys.argv[1]], **kw)
+              print("PARENT: child in its %s ended with %s" % (name, p.wait()), flush=True)
+          print("PARENT: still running after both - ends by itself", flush=True)'
           echo "== 1 machine: $(free -m | awk '/^Mem:/{print $2" MB total, "$7" MB available"}') | systemd $(systemctl --version | head -n 1)"
-          echo "== 2 a program growing to 4 GB inside a 1 GB scope"
-          $SCOPE "$PY" -c "$GROW"; echo "exit $? | runner still here: yes (this line ran)"
-          echo "== 3 the same grower in its own session and process group, started from inside the scope"
-          $SCOPE "$PY" -c "import os, subprocess, sys; p = subprocess.Popen([sys.executable, '-c', sys.argv[1]], start_new_session=True); print('child pid', p.pid, 'own group', os.getpgid(p.pid) != os.getpgid(0)); print('child exit', p.wait())" "$GROW"
-          echo "exit $? | runner still here: yes"
-          echo "== 4 unshare inside the scope"
-          U="unshare --user --map-current-user --pid --fork --kill-child --mount-proc"
-          echo "kernel.apparmor_restrict_unprivileged_userns: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>&1)"
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
-          $SCOPE $U true; echo "scope + unshare true: exit $?"
-          $SCOPE $U "$PY" -c "$GROW"; echo "scope + unshare grower: exit $? | runner still here: yes"
-          echo "== 5 the self-test inside scope (6 GB) + unshare"
-          cd judge/app
-          SCOPE6="sudo systemd-run --scope --quiet -p MemoryMax=6G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) --setenv=PATH=$PATH --setenv=HOME=$HOME"
-          $SCOPE6 $U "$PY" test_from_within.py --fail-fast > "$RUNNER_TEMP/self.log" 2>&1
-          echo "self-test exit $? | $(grep -E '^RESULT' "$RUNNER_TEMP/self.log" | tail -n 1)"
+          echo "== 2 OOMPolicy=continue"
+          $SCOPE -p OOMPolicy=continue "$PY" -c "$PARENT" "$GROW"; echo "parent exit $? | runner still here: yes"
+          echo "== 3 default OOMPolicy"
+          $SCOPE "$PY" -c "$PARENT" "$GROW"; echo "parent exit $? | runner still here: yes"
           echo "== machine after: $(free -m | awk '/^Mem:/{print $7" MB available"}')"
