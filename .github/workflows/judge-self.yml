@@ -10,8 +10,12 @@ name: JUDGE self-attack
 # Every job checks out the same private commit (resolved once by the plan job). Python 3.14, the pinned reader installed.
 # --trace: one line as each attack starts - run 12 lost 10 Linux machines (twice, at the same place) and 2 macOS machines
 #   in the middle of a shard; the log, kept up to the stop, now names the attack that was running.
-# Linux test runs go inside `unshare` (own process space, as VERIFY.md step 3 asks) when the machine allows it - the
-# sandbox step measures that, tries to allow it once, checks the self-test still passes inside it, and prints all of it.
+# Linux: unshare alone did NOT keep the machine (run 12: the same 10 shards lost it twice; trace run 49991310115 named
+#   attacks on the memory reader in fw_platform.py). So the whole shard (FROM WITHIN and every test run) now runs inside
+#   a systemd scope capped at 10 GB with no swap and OOMPolicy=continue, and every test run inside unshare. Probes
+#   50028897013 and 50035536273 measured: the cap ends a grower, the runner lives on, with OOMPolicy=continue the parent
+#   runs on; the self-test passes inside scope + unshare. Each machine re-measures that (two gates) or no attack runs.
+#   A test run ended by the cap reads as red (caught); the log prints the scope's peak and its memory-kill count.
 # PUBLIC repo: anyone signed in to GitHub can download what a run uploads, and reports hold lines of the private source.
 # So every result is SEALED before upload (ci/seal.py: packed and encrypted with the secret JUDGE_ARTIFACT_KEY) and
 # opened only inside the join jobs or on Cyrus's machine; the logs print counts, ids and file:line, never source.
@@ -86,43 +90,64 @@ jobs:
           python-version: "3.14"
       - name: JUDGE reader (tree-sitter, pinned)
         run: python -m pip install -r judge/requirements-judge.txt
-      - name: Sandbox (unshare) - measured
+      - name: Sandbox - memory cap (systemd scope) and own process space (unshare), measured on this machine
         shell: bash
         run: |
           echo "commit $(git -C judge rev-parse HEAD)"
+          echo "== machine: $(free -m | awk '/^Mem:/{print $2" MB total, "$7" MB available"}')"
+          PY=$(command -v python)
           U="unshare --user --map-current-user --pid --fork --kill-child --mount-proc"
           if ! $U true 2>"$RUNNER_TEMP/unshare.err"; then
-            echo "first try: unshare NOT allowed ($(tr '\n' ' ' < "$RUNNER_TEMP/unshare.err"))"
             echo "kernel.apparmor_restrict_unprivileged_userns was: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>&1 || true)"
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "could not change it"
           fi
-          if $U true 2>"$RUNNER_TEMP/unshare.err"; then
-            PY=$(command -v python)
-            if (cd judge/app && $U "$PY" test_from_within.py --fail-fast > "$RUNNER_TEMP/sandbox_self.log" 2>&1); then
-              echo "SANDBOX=$U " >> "$GITHUB_ENV"
-              echo "sandbox: unshare works here and the self-test passes inside it - every test run gets its own process space"
-            else
-              echo "SANDBOX=" >> "$GITHUB_ENV"
-              echo "sandbox: unshare works here, but the self-test FAILS inside it - test runs go directly"
-              grep -E "^RESULT" "$RUNNER_TEMP/sandbox_self.log" | tail -n 1
-            fi
-          else
-            echo "SANDBOX=" >> "$GITHUB_ENV"
-            echo "sandbox: unshare NOT allowed here ($(tr '\n' ' ' < "$RUNNER_TEMP/unshare.err")) - test runs go directly"
+          if ! $U true 2>"$RUNNER_TEMP/unshare.err"; then
+            echo "STOP: unshare NOT allowed here ($(tr '\n' ' ' < "$RUNNER_TEMP/unshare.err")) - no attack runs without its sandbox"; exit 1
           fi
+          SCOPE="sudo systemd-run --scope --quiet -p MemoryMax=10G -p MemorySwapMax=0 -p OOMPolicy=continue --uid=$(id -u) --gid=$(id -g) --setenv=PATH=$PATH --setenv=HOME=$HOME"
+          # gate 1 - the shape of every test run below: a parent (as FROM WITHIN) starts a 12 GB grower inside unshare
+          cat > "$RUNNER_TEMP/gate.py" <<'GATE'
+          import subprocess, sys
+          grow = "import time\nb = []\nfor i in range(64):\n    b.append(bytearray(192 * 2**20)); time.sleep(0.05)\nprint('GREW TO 12 GB - NOT STOPPED')"
+          p = subprocess.run(sys.argv[1].split() + [sys.executable, "-c", grow], capture_output=True, text=True)
+          print("sandbox: gate - grower inside unshare ended with %s%s" % (p.returncode, " | " + p.stdout.strip() if p.stdout.strip() else ""), flush=True)
+          print("sandbox: gate - parent still running after it", flush=True)
+          GATE
+          G=$($SCOPE "$PY" "$RUNNER_TEMP/gate.py" "$U" 2>&1; echo "scope exit $?")
+          echo "$G"
+          if ! grep -q "parent still running" <<< "$G" || grep -q "NOT STOPPED" <<< "$G" || ! grep -qx "scope exit 0" <<< "$G" \
+             || grep -q "ended with 0" <<< "$G"; then
+            echo "STOP: the memory cap did not end only the grower here - no attack runs"; exit 1
+          fi
+          echo "== kernel memory kills so far: $(sudo dmesg 2>/dev/null | grep -cE 'oom-kill|Memory cgroup out of memory' || true)"
+          # gate 2 - the self-test still passes inside the same scope and unshare
+          if $SCOPE bash -c "cd '$GITHUB_WORKSPACE/judge/app' && $U '$PY' test_from_within.py --fail-fast" > "$RUNNER_TEMP/sandbox_self.log" 2>&1; then
+            echo "sandbox: memory cap 10 GB (OOMPolicy=continue) + unshare - gate passed, self-test passes inside - every test run goes inside both"
+          else
+            echo "STOP: the self-test FAILS inside the scope + unshare - no attack runs"; grep -E "^RESULT|^FAIL" "$RUNNER_TEMP/sandbox_self.log" | tail -n 3; exit 1
+          fi
+          echo "SCOPE=$SCOPE" >> "$GITHUB_ENV"
+          echo "SANDBOX=$U" >> "$GITHUB_ENV"
       - name: Self-attack, shard ${{ matrix.part }} of ${{ inputs.shards }}
         shell: bash
         run: |
-          cd judge/app
           PY=$(command -v python)
-          python from_within.py --project "$PWD" --test "${SANDBOX}$PY test_from_within.py --fail-fast" \
-            --tests test_from_within.py \
-            --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py fw_platform.py fw_cleanup.py \
-              receptors/base.py receptors/python.py receptors/python_engine.py receptors/javascript.py \
-              receptors/typescript.py receptors/java.py receptors/csharp.py receptors/cpp.py receptors/go.py \
-            --check-func t --jobs 1 --trace --shard "${{ matrix.part }}/${{ inputs.shards }}" \
-            --out "$RUNNER_TEMP/self_${{ matrix.part }}" || echo "from_within exit $? (the verdict is in the report)"
-          python - "$RUNNER_TEMP/self_${{ matrix.part }}/report.json" <<'PY'
+          K="${{ matrix.part }}"; N="${{ inputs.shards }}"
+          cat > "$RUNNER_TEMP/attack.sh" <<EOF
+          cd "$GITHUB_WORKSPACE/judge/app" || exit 1
+          "$PY" from_within.py --project "\$PWD" --test "$SANDBOX $PY test_from_within.py --fail-fast" \\
+            --tests test_from_within.py \\
+            --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py fw_platform.py fw_cleanup.py \\
+              receptors/base.py receptors/python.py receptors/python_engine.py receptors/javascript.py \\
+              receptors/typescript.py receptors/java.py receptors/csharp.py receptors/cpp.py receptors/go.py \\
+            --check-func t --jobs 1 --trace --shard "$K/$N" --out "$RUNNER_TEMP/self_$K"
+          echo "from_within exit \$? (the verdict is in the report)"
+          CG=\$(cut -d: -f3 /proc/self/cgroup | head -n 1)
+          echo "== scope memory: peak \$(cat "/sys/fs/cgroup\$CG/memory.peak" 2>/dev/null || echo not-readable) bytes | \$(grep oom_kill "/sys/fs/cgroup\$CG/memory.events" 2>/dev/null || echo oom_kill not-readable)"
+          EOF
+          $SCOPE bash "$RUNNER_TEMP/attack.sh" || echo "scope exit $?"
+          echo "== kernel memory kills after the shard: $(sudo dmesg 2>/dev/null | grep -cE 'oom-kill|Memory cgroup out of memory' || true)"
+          python - "$RUNNER_TEMP/self_$K/report.json" <<'PY'
           import collections, json, sys
           r = json.load(open(sys.argv[1]))
           ran = [m for g in ("checks", "code") for m in r[g] if m.get("result")]
