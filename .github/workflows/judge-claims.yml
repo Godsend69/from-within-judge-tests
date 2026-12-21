@@ -32,6 +32,8 @@ jobs:
       - name: JUDGE reader (tree-sitter, pinned)
         shell: bash
         run: |
+          # run 28: THE SEAL's self-checks need cryptography BEFORE the self-tests (the same pinned version the seal steps use)
+          python -m pip install --quiet cryptography==51.0.1
           if python -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
             python -m pip install -r judge/requirements-judge.txt
           else

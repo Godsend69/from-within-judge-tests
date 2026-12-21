@@ -227,7 +227,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        os: [macos-15, windows-2022]
+        os: [ubuntu-24.04, macos-15, windows-2022]  # run 28: Linux too, so one verdict can join all three
         part: ${{ fromJSON(needs.plan.outputs.pparts) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
@@ -380,7 +380,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [ubuntu-24.04, macos-15, windows-2022]  # run 28: Linux too, so one verdict can join all three
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -445,4 +445,68 @@ jobs:
         if: always()
         with:
           name: plat-${{ matrix.os }}-all
+          path: ${{ runner.temp }}/sealed
+  platform-join:
+    # JUDGE (run 28): one verdict across Linux, macOS and Windows. Measured in self-attack run 50822707411: every miss of
+    # the macOS and Windows joins was code written for ANOTHER system (Windows-only calls on macOS, macOS/Linux calls on
+    # Windows). --join-platforms: NOT caught on a system that ran it = a miss; caught where its line runs = caught.
+    needs: [plan, platform-merge]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.pparts != '[]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          ref: ${{ needs.plan.outputs.sha }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.10"
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - name: Project - the same copy every system attacked
+        shell: python
+        run: |
+          import os, shutil
+          P = os.path.join(os.environ["RUNNER_TEMP"], "plat")
+          shutil.copytree(os.path.join("judge", "app"), os.path.join(P, "app"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+          os.makedirs(os.path.join(P, "ci"))
+          shutil.copy2(os.path.join("judge", "ci", "platform_test.py"), os.path.join(P, "ci", "platform_test.py"))
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plat-*-all
+          path: jsealed
+      - name: Join Linux, macOS and Windows
+        shell: python
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          import os, subprocess, sys
+          T = os.environ["RUNNER_TEMP"]
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "cryptography==51.0.1"])
+          dirs = []
+          for name, os_name in (("linux", "ubuntu-24.04"), ("macos", "macos-15"), ("windows", "windows-2022")):
+              f = os.path.join("jsealed", "plat-%s-all" % os_name, "plat_all.fwseal")
+              if not os.path.isfile(f):
+                  print("::error::no joined %s results (%s) - no verdict across the systems" % (name, f), flush=True)
+                  sys.exit(2)
+              subprocess.check_call([sys.executable, os.path.join("judge", "ci", "seal.py"), "open", f, os.path.join("systems", name)])
+              dirs.append(os.path.join("systems", name))
+          rc = subprocess.call([sys.executable, os.path.join("judge", "app", "from_within.py"), "--join-platforms",
+                                os.path.join(T, "plat_joined")] + dirs + ["--project", os.path.join(T, "plat")])
+          print("join exit", rc, flush=True)
+          if rc not in (0, 1):  # 0 or 1 = joined (the verdict is in the report); 2 or 3 = not joined
+              print("::error::the systems could not be joined (exit %d) - the FROM WITHIN line above says why" % rc, flush=True)
+              sys.exit(rc)
+      - name: Seal the joined results
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: python judge/ci/seal.py seal "$RUNNER_TEMP/plat_joined" "$RUNNER_TEMP/sealed/plat_joined.fwseal"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plat-joined
           path: ${{ runner.temp }}/sealed
