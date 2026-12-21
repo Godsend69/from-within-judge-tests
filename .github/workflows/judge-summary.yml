@@ -1,0 +1,58 @@
+name: JUDGE summary
+# The attacks NOT caught in one self-attack run, joined across Linux, macOS and Windows - computed HERE, on GitHub, from
+# that run's three joined reports, so only a small sealed summary has to cross the user's line (measured 21 Dec 2026:
+# 76 reports over his line took over 20 minutes; its TLS handshakes to GitHub timed out).
+# Starts only by hand, with the self-attack run's id. Logs show counts only; the list itself is sealed.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "the JUDGE self-attack run to summarise"
+        required: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  summary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.10"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: "*-all"
+          path: sealed
+      - name: Join the three systems
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          mkdir -p open
+          # each artifact is its own folder: self-all, plat-macos-15-all, plat-windows-2022-all
+          for F in sealed/*/*.fwseal; do python judge/ci/seal.py open "$F" "open/$(basename "$(dirname "$F")")"; done
+          ls open
+          python judge/ci/misses.py "$RUNNER_TEMP/summary" linux=open/self-all/report.json \
+            macos=open/plat-macos-15-all/report.json windows=open/plat-windows-2022-all/report.json
+      - name: Seal the summary (public repo - nothing with source in it leaves unsealed)
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python judge/ci/seal.py seal "$RUNNER_TEMP/summary" "$RUNNER_TEMP/sealed_out/summary.fwseal"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary
+          path: ${{ runner.temp }}/sealed_out
