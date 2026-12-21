@@ -201,7 +201,11 @@ jobs:
           mkdir -p shards
           for F in sealed/*/*.fwseal; do python judge/ci/seal.py open "$F" "shards/$(basename "$F" .fwseal)"; done
           echo "shard folders: $(ls shards | wc -l)"
-          python judge/app/from_within.py --merge "$RUNNER_TEMP/self_all" shards/self_* || echo "merge exit $?"
+          # JUDGE: merge exit 0 or 1 = joined (the verdict is in the report); 2 or 3 = NOT joined - this step fails here, with the
+          # merge's own line above, not one step later at the seal (run 50738413585: merge exit 2 was only printed)
+          rc=0; python judge/app/from_within.py --merge "$RUNNER_TEMP/self_all" shards/self_* || rc=$?
+          echo "merge exit $rc"
+          if [ "$rc" -ge 2 ]; then echo "::error::the self shards could not be joined (merge exit $rc) - the FROM WITHIN line above says why"; exit "$rc"; fi
           python -c "import collections,json,sys; r=json.load(open(sys.argv[1])); print('MERGED verdict', r['verdict'], '|', dict(collections.Counter(m.get('result') or m.get('status') for g in ('checks', 'code') for m in r[g])))" "$RUNNER_TEMP/self_all/report.json" 2>/dev/null || echo "no merged report"
       - name: Seal the results (public repo - nothing with source in it leaves unsealed)
         if: always()
@@ -420,6 +424,11 @@ jobs:
           rc = subprocess.call([sys.executable, os.path.join("judge", "app", "from_within.py"), "--merge",
                                 os.path.join(T, "plat_all")] + dirs)
           print("merge exit", rc, flush=True)
+          # JUDGE: merge exit 0 or 1 = joined (the verdict is in the report); 2 or 3 = NOT joined - fail here, with the merge's own
+          # line above, not one step later at the seal (run 50738413585, macOS: merge exit 2 was only printed)
+          if rc not in (0, 1):
+              print("::error::the ${{ matrix.os }} shards could not be joined (merge exit %d) - the FROM WITHIN line above says why" % rc, flush=True)
+              sys.exit(rc)
           rep = os.path.join(T, "plat_all", "report.json")
           if os.path.isfile(rep):
               import collections, json
