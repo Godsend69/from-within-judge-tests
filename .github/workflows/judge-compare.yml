@@ -1,0 +1,72 @@
+name: judge-compare
+# JUDGE (Dionysis point 10): the free tools on the SAME project, files and tests as the JUDGE's long run (ci/long_run.py,
+# py_more_itertools): more-itertools v10.5.0, attacked files more_itertools/more.py + recipes.py, tests test_more.py +
+# test_recipes.py. mutmut 3.9.0 and Cosmic Ray 8.9.0 - the versions of our December comparison (vault cmp3_20261208).
+# Measured in Claude's container, 22 Dec 2026, Python 3.13.18: tests green in 2.2 s; mutmut builds 3669 changes;
+# Cosmic Ray 5168 (about 2.6 s each, so about 3.7 h on one machine). Only public code here - no JUDGE code, no secrets.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mutmut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: more-itertools v10.5.0, its tests green untouched
+        run: |
+          git -c core.autocrlf=false clone -q --depth 1 --branch v10.5.0 https://github.com/more-itertools/more-itertools.git mi
+          cd mi && python -m unittest -q tests.test_more tests.test_recipes
+      - name: mutmut 3.9.0 on more.py + recipes.py
+        working-directory: mi
+        run: |
+          python -m pip install --quiet mutmut==3.9.0 pytest==9.2.0
+          printf '\n[tool.mutmut]\nsource_paths = ["more_itertools/more.py", "more_itertools/recipes.py"]\npytest_add_cli_args_test_selection = ["tests/test_more.py", "tests/test_recipes.py"]\nalso_copy = ["more_itertools/__init__.py"]\n' >> pyproject.toml
+          S=$(date +%s)
+          rc=0; mutmut run --max-children 2 > "$RUNNER_TEMP/mutmut-run.log" 2>&1 || rc=$?
+          mutmut export-cicd-stats
+          echo "mutmut 3.9.0 | more-itertools v10.5.0 | exit $rc | $(( $(date +%s) - S )) s | $(tr -d ' \n' < mutants/mutmut-cicd-stats.json)" | tee -a "$GITHUB_STEP_SUMMARY"
+          mutmut results > "$RUNNER_TEMP/mutmut-results.txt" 2>&1 || true
+          cp mutants/mutmut-cicd-stats.json "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare-mutmut
+          path: |
+            ${{ runner.temp }}/mutmut-run.log
+            ${{ runner.temp }}/mutmut-results.txt
+            ${{ runner.temp }}/mutmut-cicd-stats.json
+  cosmic-ray:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: more-itertools v10.5.0, its tests green untouched
+        run: |
+          git -c core.autocrlf=false clone -q --depth 1 --branch v10.5.0 https://github.com/more-itertools/more-itertools.git mi
+          cd mi && python -m unittest -q tests.test_more tests.test_recipes
+      - name: Cosmic Ray 8.9.0 on more.py + recipes.py
+        working-directory: mi
+        run: |
+          python -m pip install --quiet cosmic-ray==8.9.0
+          printf '[cosmic-ray]\nmodule-path = ["more_itertools/more.py", "more_itertools/recipes.py"]\ntimeout = 30.0\nexcluded-modules = []\ntest-command = "python -m unittest -q tests.test_more tests.test_recipes"\n\n[cosmic-ray.distributor]\nname = "local"\n' > "$RUNNER_TEMP/cr.toml"
+          cosmic-ray init "$RUNNER_TEMP/cr.toml" "$RUNNER_TEMP/cr.sqlite"
+          S=$(date +%s)
+          # at most 5 h 20 min, so the report and the session file are always uploaded within the job's 350 minutes
+          rc=0; timeout 19200 cosmic-ray exec "$RUNNER_TEMP/cr.toml" "$RUNNER_TEMP/cr.sqlite" > /dev/null 2>&1 || rc=$?
+          cr-report "$RUNNER_TEMP/cr.sqlite" > "$RUNNER_TEMP/cosmic-ray-report.txt" 2>&1 || true
+          echo "Cosmic Ray 8.9.0 | more-itertools v10.5.0 | exec exit $rc (124 = stopped at 5 h 20 min) | $(( $(date +%s) - S )) s | $(tail -3 "$RUNNER_TEMP/cosmic-ray-report.txt" | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare-cosmic-ray
+          path: |
+            ${{ runner.temp }}/cosmic-ray-report.txt
+            ${{ runner.temp }}/cr.sqlite
+            ${{ runner.temp }}/cr.toml
