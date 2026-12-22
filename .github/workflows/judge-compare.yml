@@ -4,6 +4,10 @@ name: judge-compare
 # test_recipes.py. mutmut 3.9.0 and Cosmic Ray 8.9.0 - the versions of our December comparison (vault cmp3_20261208).
 # Measured in Claude's container, 22 Dec 2026, Python 3.13.18: tests green in 2.2 s; mutmut builds 3669 changes;
 # Cosmic Ray 5168 (about 2.6 s each, so about 3.7 h on one machine). Only public code here - no JUDGE code, no secrets.
+# Run 51076180673: GitHub shut the Cosmic Ray machine down twice ("The runner has received a shutdown signal", exit 143,
+# at 53 and 41 minutes), so nothing was uploaded. Cosmic Ray has no memory limit of its own; the JUDGE runs every test
+# inside one. Cosmic Ray's test command now runs under prlimit --as (10 GiB address space - a test that asks for more
+# fails, so its change counts as killed), and a monitor prints every minute: time, memory in use, changes done.
 # (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
 on:
   workflow_dispatch:
@@ -55,11 +59,15 @@ jobs:
         working-directory: mi
         run: |
           python -m pip install --quiet cosmic-ray==8.9.0
-          printf '[cosmic-ray]\nmodule-path = ["more_itertools/more.py", "more_itertools/recipes.py"]\ntimeout = 30.0\nexcluded-modules = []\ntest-command = "python -m unittest -q tests.test_more tests.test_recipes"\n\n[cosmic-ray.distributor]\nname = "local"\n' > "$RUNNER_TEMP/cr.toml"
+          printf '[cosmic-ray]\nmodule-path = ["more_itertools/more.py", "more_itertools/recipes.py"]\ntimeout = 30.0\nexcluded-modules = []\ntest-command = "prlimit --as=10737418240 python -m unittest -q tests.test_more tests.test_recipes"\n\n[cosmic-ray.distributor]\nname = "local"\n' > "$RUNNER_TEMP/cr.toml"
           cosmic-ray init "$RUNNER_TEMP/cr.toml" "$RUNNER_TEMP/cr.sqlite"
           S=$(date +%s)
+          # every minute: time, memory in use, changes done - if GitHub stops the machine again, the log shows what led up to it
+          ( while sleep 60; do echo "monitor $(date -u +%H:%M:%S) | memory used $(free -m | awk '/^Mem:/{print $3}') MB of $(free -m | awk '/^Mem:/{print $2}') | done $(python -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select count(*) from work_results').fetchone()[0])" "$RUNNER_TEMP/cr.sqlite" 2>/dev/null)"; done ) &
+          MON=$!
           # at most 5 h 20 min, so the report and the session file are always uploaded within the job's 350 minutes
           rc=0; timeout 19200 cosmic-ray exec "$RUNNER_TEMP/cr.toml" "$RUNNER_TEMP/cr.sqlite" > /dev/null 2>&1 || rc=$?
+          kill "$MON" 2>/dev/null || true
           cr-report "$RUNNER_TEMP/cr.sqlite" > "$RUNNER_TEMP/cosmic-ray-report.txt" 2>&1 || true
           echo "Cosmic Ray 8.9.0 | more-itertools v10.5.0 | exec exit $rc (124 = stopped at 5 h 20 min) | $(( $(date +%s) - S )) s | $(tail -3 "$RUNNER_TEMP/cosmic-ray-report.txt" | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
