@@ -1,0 +1,89 @@
+name: JUDGE re-run of jobs that never got a machine
+# GitHub sometimes gives a job no machine at all: "The job was not acquired by Runner of type hosted even after multiple
+# attempts" (measured 22 Dec 2026, run 51033518003: 7 of 8 macOS shards in attempt 1, 4 of 8 in attempt 2 - each with
+# 0 steps and runner id 0). Such a job never ran, so it says nothing about the JUDGE. This workflow re-runs the failed
+# jobs of a finished self-attack run, again and again (at most 8 attempts in all), ONLY while:
+#   - at least one job never got a machine (cancelled, 0 steps, runner id 0), and
+#   - no job that DID run failed, except the joins (merge, platform-merge, platform-join), which fail when a shard is
+#     missing. A job that ran and failed is never re-run here: that failure stays exactly as it is.
+# Every decision is printed with the job names behind it.
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_run:
+    workflows: ["JUDGE self-attack"]
+    types: [completed]
+permissions:
+  actions: write
+concurrency:
+  group: judge-rerun-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Re-run the jobs that never got a machine, while no job that ran failed
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          import json, os, sys, time, urllib.request
+          API, REPO, RUN = os.environ["API"], os.environ["REPO"], os.environ["RUN"]
+          MAX_ATTEMPTS, WAIT, POLL = 8, 100 * 60, int(os.environ.get("POLL", "120"))
+          JOINS = ("merge", "platform-merge", "platform-join")
+
+          def call(path, method="GET"):
+              req = urllib.request.Request(API + path, method=method, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  body = r.read()
+              return json.loads(body) if body else {}
+
+          def jobs(attempt):
+              out, page = [], 1
+              while True:
+                  got = call("/repos/%s/actions/runs/%s/attempts/%d/jobs?per_page=100&page=%d" % (REPO, RUN, attempt, page))["jobs"]
+                  out += got
+                  if len(got) < 100:
+                      return out
+                  page += 1
+
+          while True:
+              run = call("/repos/%s/actions/runs/%s" % (REPO, RUN))
+              attempt = run["run_attempt"]
+              if run["status"] != "completed":
+                  print("attempt %d is still running - waiting" % attempt, flush=True)
+              else:
+                  js = jobs(attempt)
+                  never = [j["name"] for j in js if j["conclusion"] == "cancelled" and not j["steps"] and not j.get("runner_id")]
+                  failed = [j["name"] for j in js if j["conclusion"] in ("failure", "cancelled", "timed_out")
+                            and j["name"] not in never and not j["name"].startswith(JOINS)]
+                  print("attempt %d: %s | never got a machine: %s | ran and failed (not a join): %s" % (
+                      attempt, run["conclusion"], never or "none", failed or "none"), flush=True)
+                  if run["conclusion"] != "failure" or not never:
+                      print("STOP: no job is waiting for a machine - nothing to re-run", flush=True)
+                      break
+                  if failed:
+                      print("STOP: a job that ran failed - not re-run, its failure stays as it is", flush=True)
+                      break
+                  if attempt >= MAX_ATTEMPTS:
+                      print("STOP: %d attempts reached - the jobs above still had no machine" % attempt, flush=True)
+                      sys.exit(1)
+                  call("/repos/%s/actions/runs/%s/rerun-failed-jobs" % (REPO, RUN), method="POST")
+                  print("requested attempt %d (the failed jobs only)" % (attempt + 1), flush=True)
+                  t0 = time.time()
+                  while call("/repos/%s/actions/runs/%s" % (REPO, RUN))["run_attempt"] == attempt:
+                      if time.time() - t0 > 600:
+                          print("STOP: GitHub did not start attempt %d within 10 minutes" % (attempt + 1), flush=True)
+                          sys.exit(1)
+                      time.sleep(min(POLL, 15))
+              t0 = time.time()
+              while call("/repos/%s/actions/runs/%s" % (REPO, RUN))["status"] != "completed":
+                  if time.time() - t0 > WAIT:
+                      print("STOP: the attempt ran over %d minutes - left as it is" % (WAIT // 60), flush=True)
+                      sys.exit(1)
+                  time.sleep(POLL)
