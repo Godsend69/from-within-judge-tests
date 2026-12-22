@@ -1,0 +1,121 @@
+name: JUDGE re-join of a finished self-attack run
+# The joins of a finished self-attack run, again, on Linux - for a run whose macOS join never got a Mac.
+# Measured 22 Dec 2026, run 51033518003: all 8 macOS shards green, but the macOS join (platform-merge, macos-15) got no
+# machine in attempts 9 and 10 ("The job was not acquired by Runner of type hosted even after multiple attempts"), so
+# platform-join had nothing from macOS to join. Joining needs no Mac: from_within.py --merge and --join-platforms read
+# the project by --project and compare only the sha256 of each file's contents by its relative path (snapshot()), and
+# platform-join already joins the macOS and Windows reports on Linux this way. This workflow, for one finished run:
+#   1 joins that run's 8 macOS shard reports on ubuntu-24.04 (--merge, --project = the same commit's copy, made here)
+#   2 joins Linux, macOS and Windows (--join-platforms), with that run's own Linux and Windows joins
+#   3 prints the verdicts and counts only; the reports leave sealed, as in judge-self.yml
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "the finished JUDGE self-attack run"
+        required: true
+      sha:
+        description: "the private commit that run attacked (40 hex)"
+        required: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  rejoin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          ref: ${{ inputs.sha }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.10"
+      - name: JUDGE reader (tree-sitter, pinned)
+        run: python -m pip install -r judge/requirements-judge.txt
+      - name: Project - the same copy the shards attacked (the commit given)
+        shell: python
+        run: |
+          import os, shutil, subprocess
+          print("commit", subprocess.run(["git", "-C", "judge", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+          P = os.path.join(os.environ["RUNNER_TEMP"], "plat")
+          shutil.copytree(os.path.join("judge", "app"), os.path.join(P, "app"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+          os.makedirs(os.path.join(P, "ci"))
+          shutil.copy2(os.path.join("judge", "ci", "platform_test.py"), os.path.join(P, "ci", "platform_test.py"))
+          print("project", P, "|", sum(len(f) for _, _, f in os.walk(P)), "files")
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: plat-macos-15-[0-9]*
+          path: psealed
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: plat-*-all
+          path: jsealed
+      - name: Join the macOS shards on Linux, then Linux, macOS and Windows
+        shell: python
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          import collections, glob, json, os, subprocess, sys
+          T = os.environ["RUNNER_TEMP"]
+          P = os.path.join(T, "plat")
+          APP = os.path.join("judge", "app", "from_within.py")
+          SEAL = os.path.join("judge", "ci", "seal.py")
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "cryptography==51.0.1"])
+
+          def counts(rep):
+              r = json.load(open(os.path.join(rep, "report.json"), encoding="utf-8"))
+              return r["verdict"], dict(collections.Counter(m.get("result") or m.get("status") for g in ("checks", "code") for m in r.get(g, [])))
+
+          for f in sorted(glob.glob(os.path.join("psealed", "*", "*.fwseal"))):
+              subprocess.check_call([sys.executable, SEAL, "open", f, os.path.join("pshards", os.path.basename(os.path.dirname(f)))])
+          dirs = sorted(glob.glob(os.path.join("pshards", "*")))
+          print("macOS shard folders:", len(dirs), [os.path.basename(d) for d in dirs], flush=True)
+          mac = os.path.join(T, "plat_macos_all")
+          rc = subprocess.call([sys.executable, APP, "--merge", mac] + dirs + ["--project", P])
+          print("macOS merge exit", rc, flush=True)
+          if rc not in (0, 1):
+              print("::error::the macOS shards could not be joined on Linux (merge exit %d) - the FROM WITHIN line above says why" % rc, flush=True)
+              sys.exit(rc)
+          print("MERGED macOS verdict %s | %s" % counts(mac), flush=True)
+          systems = []
+          for name, os_name in (("linux", "ubuntu-24.04"), ("macos", None), ("windows", "windows-2022")):
+              if os_name is None:
+                  systems.append(mac)
+                  continue
+              f = os.path.join("jsealed", "plat-%s-all" % os_name, "plat_all.fwseal")
+              if not os.path.isfile(f):
+                  print("::error::run ${{ inputs.run_id }} holds no joined %s results (%s)" % (name, f), flush=True)
+                  sys.exit(2)
+              subprocess.check_call([sys.executable, SEAL, "open", f, os.path.join("systems", name)])
+              systems.append(os.path.join("systems", name))
+          joined = os.path.join(T, "plat_joined")
+          rc = subprocess.call([sys.executable, APP, "--join-platforms", joined] + systems + ["--project", P])
+          print("join exit", rc, flush=True)
+          if rc not in (0, 1):
+              print("::error::the systems could not be joined (exit %d) - the FROM WITHIN line above says why" % rc, flush=True)
+              sys.exit(rc)
+          print("JOINED verdict across Linux, macOS and Windows %s | %s" % counts(joined), flush=True)
+      - name: Seal the joined results
+        if: always()
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          for D in plat_macos_all plat_joined; do
+            if [ -d "$RUNNER_TEMP/$D" ]; then python judge/ci/seal.py seal "$RUNNER_TEMP/$D" "$RUNNER_TEMP/sealed/$D.fwseal"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rejoin-${{ inputs.run_id }}
+          path: ${{ runner.temp }}/sealed
