@@ -196,7 +196,10 @@ jobs:
         run: python -m pip install -r judge/requirements-judge.txt
       - uses: actions/download-artifact@v4
         with:
-          pattern: self-*
+          # JUDGE (run 28g): numbered shards only. "self-*" also matches "self-all", the join an earlier attempt uploaded, so a
+          # re-run would join it again as a shard - the same flaw that broke the platform joins on re-run (run 50998062476).
+          # Tested with download-artifact v4's own matcher (minimatch 9): self-[0-9]* takes self-1..self-60, never self-all.
+          pattern: self-[0-9]*
           path: sealed
       - name: Join the shards
         shell: bash
@@ -467,7 +470,10 @@ jobs:
           print("project", P, "|", sum(len(f) for _, _, f in os.walk(P)), "files")
       - uses: actions/download-artifact@v4
         with:
-          pattern: plat-${{ matrix.os }}-*
+          # JUDGE (run 28g): numbered shards only. "plat-<os>-*" also matches "plat-<os>-all", the join attempt 1 uploaded:
+          # in run 50998062476 attempt 2 the Linux and Windows joins, green in attempt 1, failed with merge exit 2.
+          # Tested with download-artifact v4's own matcher (minimatch 9): plat-<os>-[0-9]* takes 1..8, never plat-<os>-all.
+          pattern: plat-${{ matrix.os }}-[0-9]*
           path: psealed
       - name: Join the ${{ matrix.os }} shards
         shell: python
