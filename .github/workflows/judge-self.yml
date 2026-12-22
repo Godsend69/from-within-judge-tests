@@ -157,6 +157,12 @@ jobs:
           print("SHARD verdict %s | attacks run %d | results %s | seconds per attack: mean %.1f, max %.1f | whole run %s s"
                 % (r["verdict"], len(ran), dict(collections.Counter(m["result"] for m in ran)),
                    sum(secs) / max(len(secs), 1), max(secs or [0]), r.get("duration_s")))
+          # JUDGE: a shard that could not run fails here, with what failed - never green (run 50915102777: 3 such shards showed success)
+          if r["verdict"] == "CANNOT RUN":
+              print("::error::shard ${{ matrix.part }} could not run - %s" % r.get("stop_reason"), flush=True)
+              for x in r.get("stop_proof") or []:
+                  print("  failed: " + x, flush=True)
+              sys.exit(2)
           PY
       - name: Seal the results (public repo - nothing with source in it leaves unsealed)
         if: always()
@@ -408,6 +414,13 @@ jobs:
           print("SHARD verdict %s | attacks run %d | results %s | seconds per attack: mean %.1f, max %.1f | whole run %s s"
                 % (r["verdict"], len(ran), dict(collections.Counter(m["result"] for m in ran)),
                    sum(secs) / max(len(secs), 1), max(secs or [0]), r.get("duration_s")))
+          # JUDGE: a shard that could not run fails here, with what failed - never green (run 50915102777, macOS shards 1, 4, 6
+          # showed success while their verdict was CANNOT RUN)
+          if r["verdict"] == "CANNOT RUN":
+              print("::error::${{ matrix.os }} shard ${{ matrix.part }} could not run - %s" % r.get("stop_reason"), flush=True)
+              for x in r.get("stop_proof") or []:
+                  print("  failed: " + x, flush=True)
+              sys.exit(2)
       - name: Seal the results (public repo - nothing with source in it leaves unsealed)
         if: always()
         shell: bash
