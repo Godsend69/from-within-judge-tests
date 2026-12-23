@@ -90,8 +90,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14.10"
-      - name: JUDGE reader (tree-sitter, pinned)
-        run: python -m pip install -r judge/requirements-judge.txt
+      - name: JUDGE reader (tree-sitter, pinned) and THE SEAL's cryptography, before the attack
+        # run 51269300796: without cryptography during the attack the seal checks of test_from_within.py never ran
+        # (2 checks "never run here") and a change to the seal's exit code in from_within.py was caught nowhere
+        run: python -m pip install -r judge/requirements-judge.txt cryptography==51.0.1
       - name: Sandbox - memory cap (systemd scope) and own process space (unshare), measured on this machine
         shell: bash
         run: |
