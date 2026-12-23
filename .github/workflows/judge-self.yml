@@ -236,8 +236,18 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]  # run 28: Linux too, so one verdict can join all three
+        os: [ubuntu-24.04, windows-2022]  # run 28: Linux too, so one verdict can join all three
         part: ${{ fromJSON(needs.plan.outputs.pparts) }}
+        # JUDGE (run 28l): macOS in ONE job, not sharded (--shard 1/1 = every attack). GitHub's macOS arm64 pool gave
+        # our 8 macOS shards no machine again and again (run 51033518003: 7, 4, 2, 1, 1 of 8 lost per attempt; run
+        # 51252693024: 1 of 8; each "not acquired by Runner of type hosted even after multiple attempts"). One Mac is
+        # asked for, not 8. Measured: a macOS shard took 12 min with set-up, so all 8 parts in one job about 1.5 h, inside
+        # this job's 350 minutes; --shard 1/1 runs exactly the attacks of the whole run, and --merge of that one report
+        # works (both checked in Claude's container, 23 Dec 2026).
+        include:
+          - os: macos-15
+            part: 1
+            of: 1
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     steps:
@@ -387,7 +397,7 @@ jobs:
           if [ -z "$SB" ]; then echo "STOP: no sandbox profile passed every check here - no attack runs"; exit 1; fi
           echo "PLAT_SB=$SB" >> "$GITHUB_ENV"
           echo "sandbox: every test run goes inside sandbox-exec -f $SB"
-      - name: Platform attack, ${{ matrix.os }}, shard ${{ matrix.part }} of ${{ inputs.platform_shards }}
+      - name: Platform attack, ${{ matrix.os }}, shard ${{ matrix.part }} of ${{ matrix.of || inputs.platform_shards }}
         shell: python
         run: |
           import collections, json, os, subprocess, sys
@@ -409,7 +419,7 @@ jobs:
                  + '"%s" %s' % (sys.executable, os.path.join("ci", "platform_test.py")),
                  "--tests", os.path.join("ci", "platform_test.py"),
                  "--files", os.path.join("app", "fw_platform.py"), os.path.join("app", "fw_cleanup.py"),
-                 "--check-func", "t:1", "--jobs", "1", "--trace", "--shard", "${{ matrix.part }}/${{ inputs.platform_shards }}", "--out", OUT]
+                 "--check-func", "t:1", "--jobs", "1", "--trace", "--shard", "${{ matrix.part }}/${{ matrix.of || inputs.platform_shards }}", "--out", OUT]
           print("from_within exit %d (the verdict is in the report)" % subprocess.call(cmd), flush=True)
           r = json.load(open(os.path.join(OUT, "report.json")))
           ran = [m for g in ("checks", "code") for m in r[g] if m.get("result")]
