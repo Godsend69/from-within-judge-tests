@@ -137,6 +137,8 @@ jobs:
         run: |
           PY=$(command -v python)
           K="${{ matrix.part }}"; N="${{ inputs.shards }}"
+          # --accept: 3 changes no test can tell apart from the code (receptors/python_engine.py, kept byte-identical to
+          # 1.1.0), each with its reason, accepted by Spiridon Tsakonas on 23 Dec 2026 (app/proof/self_attack_accept.json)
           cat > "$RUNNER_TEMP/attack.sh" <<EOF
           cd "$GITHUB_WORKSPACE/judge/app" || exit 1
           "$PY" from_within.py --project "\$PWD" --test "$SANDBOX $PY test_from_within.py --fail-fast" \\
@@ -144,7 +146,7 @@ jobs:
             --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py fw_platform.py fw_cleanup.py \\
               receptors/base.py receptors/python.py receptors/python_engine.py receptors/javascript.py \\
               receptors/typescript.py receptors/java.py receptors/csharp.py receptors/cpp.py receptors/go.py \\
-            --check-func t --jobs 1 --trace --shard "$K/$N" --out "$RUNNER_TEMP/self_$K"
+            --check-func t --accept proof/self_attack_accept.json --jobs 1 --trace --shard "$K/$N" --out "$RUNNER_TEMP/self_$K"
           echo "from_within exit \$? (the verdict is in the report)"
           CG=\$(cut -d: -f3 /proc/self/cgroup | head -n 1)
           echo "== scope memory: peak \$(cat "/sys/fs/cgroup\$CG/memory.peak" 2>/dev/null || echo not-readable) bytes | \$(grep oom_kill "/sys/fs/cgroup\$CG/memory.events" 2>/dev/null || echo oom_kill not-readable)"
