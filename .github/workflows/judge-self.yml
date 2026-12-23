@@ -445,7 +445,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]  # run 28: Linux too, so one verdict can join all three
-    runs-on: ${{ matrix.os }}
+    # JUDGE (run 28j): the macOS shards are joined on Linux - joining reads only reports and the project's file contents
+    # (snapshot(): sha256 by relative path). Run 51033518003: all 8 macOS shards green, but this job got no Mac in
+    # attempts 9 and 10 ("not acquired by Runner"); judge-rejoin run 51199587948 joined the same 8 shards on Linux
+    # (macOS merge exit 1, NOT READY - 408 red, 12 timeout, 7 memory, 16 uncovered, 4 green).
+    runs-on: ${{ matrix.os == 'macos-15' && 'ubuntu-24.04' || matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -488,8 +492,10 @@ jobs:
                                      os.path.join("pshards", os.path.basename(f)[:-len(".fwseal")])])
           dirs = sorted(glob.glob(os.path.join("pshards", "*")))
           print("shard folders:", len(dirs), flush=True)
+          # the project copy made above on THIS machine (for the macOS shards: on Linux, not their /private/tmp/fwj/plat)
+          P = os.path.join("/private/tmp/fwj" if sys.platform == "darwin" else T, "plat")
           rc = subprocess.call([sys.executable, os.path.join("judge", "app", "from_within.py"), "--merge",
-                                os.path.join(T, "plat_all")] + dirs)
+                                os.path.join(T, "plat_all")] + dirs + ["--project", P])
           print("merge exit", rc, flush=True)
           # JUDGE: merge exit 0 or 1 = joined (the verdict is in the report); 2 or 3 = NOT joined - fail here, with the merge's own
           # line above, not one step later at the seal (run 50738413585, macOS: merge exit 2 was only printed)
