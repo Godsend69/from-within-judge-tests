@@ -1,12 +1,15 @@
 name: JUDGE self-attack
 # FROM WITHIN the JUDGE attacks itself (road step 4), each line on the system where it really runs.
-# Linux: its 16 source files attacked, its own self-test (test_from_within.py --fail-fast) as the tests, split over N
+# Linux: its 14 source files (all but fw_platform.py and fw_cleanup.py) attacked, its own self-test
+#   (test_from_within.py --fail-fast) as the tests, split over N
 #   shards (--shard K/N), each on its own machine, joined with --merge. Pilot (shard 1 of 200) measured: mean 48.2 s,
 #   max 132.5 s per attack, about 4000 s per shard for the clean runs and the 33 probes. 60 shards: at most 94 attacks
 #   on one shard (measured from the attack list), at most about 274 minutes even if every attack took 132.5 s.
-# macOS and Windows: fw_platform.py and fw_cleanup.py (their macOS and Windows code cannot run on Linux) attacked with
+# Linux, macOS and Windows: fw_platform.py and fw_cleanup.py attacked with
 #   ci/platform_test.py as the test (9 s on macOS, 22 s on Windows in proof run 49741105564), split over M shards per
-#   system, joined per system. The project there is a copy of app/ and ci/platform_test.py only.
+#   system, joined per system and then across the three. The project there is a copy of app/ and ci/platform_test.py only.
+#   (Run 51403312323: in the Linux self-attack these two files gave 17 lines 'no test reaches' - their Windows and macOS
+#   code, which never runs on Linux - so its verdict could never be ready; they are judged on the three systems only.)
 # Every job checks out the same private commit (resolved once by the plan job). Python 3.14, the pinned reader installed.
 # --trace: one line as each attack starts - run 12 lost 10 Linux machines (twice, at the same place) and 2 macOS machines
 #   in the middle of a shard; the log, kept up to the stop, now names the attack that was running.
@@ -143,7 +146,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/judge/app" || exit 1
           "$PY" from_within.py --project "\$PWD" --test "$SANDBOX $PY test_from_within.py --fail-fast" \\
             --tests test_from_within.py \\
-            --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py fw_platform.py fw_cleanup.py \\
+            --files fw_engine.py from_within.py fw_reach.py fw_select.py fw_export.py \\
               receptors/base.py receptors/python.py receptors/python_engine.py receptors/javascript.py \\
               receptors/typescript.py receptors/java.py receptors/csharp.py receptors/cpp.py receptors/go.py \\
             --check-func t --accept proof/self_attack_accept.json --jobs 1 --trace --shard "$K/$N" --out "$RUNNER_TEMP/self_$K"
