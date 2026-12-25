@@ -4,6 +4,9 @@ name: JUDGE evaluation copy
 # (ci/run_ci.py) with the COMPILED program. The tree-sitter reader is NOT installed on this machine, so the six other
 # languages can pass only if the compiled copy carries the reader itself. Then app/proof/test_eval_binary.py runs the
 # unpacked copy as a user runs it: tool, view, the app, and the 72-hour clock.
+# JUDGE (25 Dec 2026): the gifts are now inside the compiled copy and checked there; the package that passed every
+# step is SEALED (ci/seal.py, secret JUDGE_ARTIFACT_KEY) and kept for 7 days as the artifact eval-package - this repo is
+# public, so the program never leaves unsealed. It is opened only on Cyrus's machine; its sha256 is printed in the log.
 # Starts only by hand (Actions tab -> JUDGE evaluation copy -> Run workflow).
 # (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
 on:
@@ -63,10 +66,25 @@ jobs:
       - name: Proof with the compiled program
         shell: bash
         run: cd judge && python ci/run_ci.py
-      - name: The compiled copy as a user runs it (tool, view, app, the 72-hour clock)
+      - name: The compiled copy as a user runs it (tool, view, the four gifts, app, the 72-hour clock)
         if: always()
         shell: bash
         run: python judge/app/proof/test_eval_binary.py "$(dirname "$FW_TOOL")"
+      - name: Seal the evaluation package (public repo - nothing of the program leaves unsealed)
+        shell: bash
+        env:
+          JUDGE_ARTIFACT_KEY: ${{ secrets.JUDGE_ARTIFACT_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/rel" && sha256sum *.tar.gz && cat *.tar.gz.sha256
+          mkdir -p "$RUNNER_TEMP/pkg" && cp "$RUNNER_TEMP"/rel/*.tar.gz "$RUNNER_TEMP"/rel/*.tar.gz.sha256 "$RUNNER_TEMP/pkg/"
+          python -m pip install --quiet cryptography==51.0.1
+          mkdir -p "$RUNNER_TEMP/sealed"
+          python "$GITHUB_WORKSPACE/judge/ci/seal.py" seal "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/sealed/eval_package.fwseal"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-package
+          path: ${{ runner.temp }}/sealed
+          retention-days: 7
       - name: Summary
         if: always()
         shell: bash

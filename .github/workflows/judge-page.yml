@@ -1,0 +1,66 @@
+name: JUDGE page
+# FROM WITHIN the JUDGE - the app and the Judge page in real browsers, on Linux, macOS and Windows: the release built
+# with app/proof/make_release.py, unpacked in an empty folder, and app/proof/browser_walk.py run on it with Chromium and
+# Firefox (Playwright): the app's own page runs a real attack; the Judge page and the four gift pages load through the
+# hook; Run attack, Export proof (sealed), Open report, a run from Steer, and Stop. Nothing is uploaded: the job log
+# prints the PASS/FAIL lines only. Starts only by hand (Actions tab -> JUDGE page -> Run workflow).
+# (c) 2026 Spiridon Tsakonas (Cyrus Nash) - Light in the Dark Solutions - All Rights Reserved
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  page:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Godsend69/from-within-judge
+          ssh-key: ${{ secrets.JUDGE_DEPLOY_KEY }}
+          path: judge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Playwright with Chromium and Firefox, and cryptography for the sealed proof
+        shell: bash
+        run: |
+          python -m pip install --quiet playwright cryptography==51.0.1
+          python -m playwright install --with-deps chromium firefox
+      - name: Build the release, unpack it and walk it in both browsers
+        shell: python
+        run: |
+          import glob, os, subprocess, sys, tarfile
+          T = os.environ["RUNNER_TEMP"]
+          rel, x = os.path.join(T, "rel"), os.path.join(T, "x")
+          subprocess.run([sys.executable, os.path.join("judge", "app", "proof", "make_release.py"), rel], check=True)
+          tarfile.open(glob.glob(os.path.join(rel, "*.tar.gz"))[0]).extractall(x)
+          folder = glob.glob(os.path.join(x, "from_within-*"))[0]
+          sys.exit(subprocess.call([sys.executable, os.path.join(folder, "proof", "browser_walk.py"), folder], cwd=folder))
+      - name: The Windows path of the gift letter, word for word (PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python judge/app/proof/make_release.py "$env:RUNNER_TEMP\gift"
+          Set-Location "$env:RUNNER_TEMP\gift"
+          Get-FileHash from_within-2.0.0.tar.gz -Algorithm SHA256
+          type from_within-2.0.0.tar.gz.sha256
+          $h = (Get-FileHash from_within-2.0.0.tar.gz -Algorithm SHA256).Hash.ToLower()
+          if (-not ((Get-Content from_within-2.0.0.tar.gz.sha256) -match $h)) { throw "the two hashes differ" }
+          tar xzf from_within-2.0.0.tar.gz
+          cd from_within-2.0.0
+          python -m pip install tree-sitter==0.27.0 tree-sitter-javascript==0.25.0 tree-sitter-typescript==0.23.2 tree-sitter-java==0.23.5 tree-sitter-c-sharp==0.24.0 tree-sitter-cpp==0.23.4 tree-sitter-go==0.25.0 cryptography==51.0.1
+          $out = python from_within.py --project examples\unittest_proj --test "python -m unittest -q" --files inventory.py --tests test_inventory.py --out $env:TEMP\fw_report1
+          $out
+          $text = $out -join "`n"
+          foreach ($want in @("VERDICT: NOT READY", "code inventory.py:11 - value changed - NOT caught", "code inventory.py:12 - comparison flipped - NOT caught", "code inventory.py:13 - result replaced with None - NOT caught")) {
+            if (-not $text.Contains($want)) { throw "missing: $want" }
+          }
+          python fw_view.py $env:TEMP\fw_report1
+          if (-not (Test-Path "$env:TEMP\fw_report1\report.html")) { throw "no report.html" }
+          "the gift letter's Windows path: as written"
