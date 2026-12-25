@@ -42,7 +42,7 @@ jobs:
           folder = glob.glob(os.path.join(x, "from_within-*"))[0]
           sys.exit(subprocess.call([sys.executable, os.path.join(folder, "proof", "browser_walk.py"), folder], cwd=folder))
       - name: The Windows path of the gift letter, word for word (PowerShell)
-        if: runner.os == 'Windows'
+        if: always() && runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
